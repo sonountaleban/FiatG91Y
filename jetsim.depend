@@ -477,3 +477,80 @@
 	"world.h"
 	"models.h"
 
+1796247603 source:/mnt/myoldhd/home/peppe/Documents/Programmi_C/FiatG91Y/src/aircraft_defs.c
+	"flight.h"
+	"models.h"
+
+1796247739 /mnt/myoldhd/home/peppe/Documents/Programmi_C/FiatG91Y/src/flight.h
+	"vmath.h"
+	"mesh.h"
+
+1796170974 /mnt/myoldhd/home/peppe/Documents/Programmi_C/FiatG91Y/src/vmath.h
+
+1796247606 /mnt/myoldhd/home/peppe/Documents/Programmi_C/FiatG91Y/src/mesh.h
+	"vmath.h"
+
+1796247635 /mnt/myoldhd/home/peppe/Documents/Programmi_C/FiatG91Y/src/models.h
+	"mesh.h"
+
+1796247849 source:/mnt/myoldhd/home/peppe/Documents/Programmi_C/FiatG91Y/src/camera.c
+	"camera.h"
+	"world.h"
+
+1796247842 /mnt/myoldhd/home/peppe/Documents/Programmi_C/FiatG91Y/src/camera.h
+	"vmath.h"
+	"flight.h"
+
+1796170977 /mnt/myoldhd/home/peppe/Documents/Programmi_C/FiatG91Y/src/world.h
+	"vmath.h"
+
+1796247824 source:/mnt/myoldhd/home/peppe/Documents/Programmi_C/FiatG91Y/src/flight.c
+	"flight.h"
+	"world.h"
+
+1796167345 source:/mnt/myoldhd/home/peppe/Documents/Programmi_C/FiatG91Y/src/font.c
+	<string.h>
+	"glh.h"
+	"font.h"
+
+1796325222 /mnt/myoldhd/home/peppe/Documents/Programmi_C/FiatG91Y/src/glh.h
+	<SDL2/SDL.h>
+	<SDL2/SDL_opengl.h>
+	<SDL.h>
+	<SDL_opengl.h>
+
+1796167329 /mnt/myoldhd/home/peppe/Documents/Programmi_C/FiatG91Y/src/font.h
+
+1796325357 source:/mnt/myoldhd/home/peppe/Documents/Programmi_C/FiatG91Y/src/main.c
+	<stdio.h>
+	<string.h>
+	"glh.h"
+	"plat.h"
+	"vmath.h"
+	"mesh.h"
+	"font.h"
+	"models.h"
+	"flight.h"
+	"camera.h"
+
+1796170989 /mnt/myoldhd/home/peppe/Documents/Programmi_C/FiatG91Y/src/plat.h
+
+1796247606 source:/mnt/myoldhd/home/peppe/Documents/Programmi_C/FiatG91Y/src/mesh.c
+	"glh.h"
+	"mesh.h"
+
+1796247739 source:/mnt/myoldhd/home/peppe/Documents/Programmi_C/FiatG91Y/src/models.c
+	"models.h"
+
+1796171000 source:/mnt/myoldhd/home/peppe/Documents/Programmi_C/FiatG91Y/src/plat.c
+	"glh.h"
+	"plat.h"
+
+1796170975 source:/mnt/myoldhd/home/peppe/Documents/Programmi_C/FiatG91Y/src/vmath.c
+	<math.h>
+	"vmath.h"
+
+1796170978 source:/mnt/myoldhd/home/peppe/Documents/Programmi_C/FiatG91Y/src/world.c
+	"world.h"
+	"models.h"
+

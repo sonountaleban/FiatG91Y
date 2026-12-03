@@ -79,7 +79,7 @@ static char *next_line(Report *r)
     return r->line[r->nlines++];
 }
 
-static const char *yn(int v) { return v ? "YES" : "NO"; }
+static const char *yesno(int v) { return v ? "YES" : "NO"; }
 
 static void query_caps(Report *r, int vsync)
 {
@@ -113,13 +113,13 @@ static void query_caps(Report *r, int vsync)
     SDL_snprintf(next_line(r), LINE_LEN, "RENDERER: %s", renderer);
     SDL_snprintf(next_line(r), LINE_LEN, "VERSION: %s", version);
     SDL_snprintf(next_line(r), LINE_LEN, "DEPTH BITS: %d  STENCIL BITS: %d  DOUBLE BUFFER: %s",
-                 depth, stencil, yn(dbuf));
-    SDL_snprintf(next_line(r), LINE_LEN, "VSYNC: %s  MAX TEXTURE: %d", yn(vsync), maxtex);
+                 depth, stencil, yesno(dbuf));
+    SDL_snprintf(next_line(r), LINE_LEN, "VSYNC: %s  MAX TEXTURE: %d", yesno(vsync), maxtex);
     SDL_snprintf(next_line(r), LINE_LEN, "DEPTH TEXTURE: %s  SHADOW COMPARE: %s",
-                 yn(has_depth), yn(has_shadow));
+                 yesno(has_depth), yesno(has_shadow));
     SDL_snprintf(next_line(r), LINE_LEN, "FBO: %s  NPOT TEXTURES: %s  MULTITEXTURE: %s",
-                 yn(has_fbo), yn(has_npot), yn(has_mt));
-    SDL_snprintf(next_line(r), LINE_LEN, "STENCIL BUFFER: %s", yn(stencil > 0));
+                 yesno(has_fbo), yesno(has_npot), yesno(has_mt));
+    SDL_snprintf(next_line(r), LINE_LEN, "STENCIL BUFFER: %s", yesno(stencil > 0));
     SDL_snprintf(next_line(r), LINE_LEN, "SHADOW MAPPING: %s",
                  (has_depth && has_shadow)
                      ? (has_fbo ? "POSSIBLE (FBO)" : "POSSIBLE (COPY TO TEXTURE)")
