@@ -1,0 +1,649 @@
+/* jetsim - step 2: Fiat G.91Y flight model over a desert terrain (ANSI C,
+ * SDL2 + OpenGL 2.1 fixed function). Flat shading, sun/moon/sky lighting, fog,
+ * runway take-off and landing, terrain collision. F1 shows the GL report. */
+#include <stdio.h>
+#include <string.h>
+#include "glh.h"
+#include "plat.h"
+#include "vmath.h"
+#include "mesh.h"
+#include "font.h"
+#include "models.h"
+#include "flight.h"
+#include "camera.h"
+
+#define WIN_W      1280
+#define WIN_H      720
+#define SIM_DT_MS  (1000.0 / 60.0)
+#define MAX_LINES  16
+#define LINE_LEN   96
+#define FOG_START  1200.0f
+#define FOG_END    8000.0f
+
+#ifdef _DEBUG
+#define TITLE "JetSim - step 2 [DEBUG]"
+#else
+#define TITLE "JetSim - step 2"
+#endif
+
+typedef struct Sky {
+    float sun_dir[4];     /* light direction (towards the sun), w = 0 */
+    float sun_col[4];
+    float moon_dir[4];
+    float moon_col[4];
+    float fill_dir[4];
+    float fill_col[4];
+    float ambient[4];
+    float horizon[3];
+    float zenith[3];
+    float sun_vec[3];     /* unit vector towards the sun, for the sky disc */
+    float sun_warm;       /* 0 = white-yellow, 1 = deep orange */
+    float sun_vis;        /* sun disc opacity (0 below the horizon) */
+    float moon_vis;       /* moon disc opacity */
+} Sky;
+
+typedef struct Report {
+    char line[MAX_LINES][LINE_LEN];
+    int nlines;
+} Report;
+
+typedef struct App {
+    float hour;
+    float time;
+    int paused, tod_auto, fog_on, light_on, wire, show_report, vsync;
+    double fps, frame_ms;
+} App;
+
+/* ------------------------------------------------------------------ */
+/* capability report                                                   */
+
+static int ext_has(const char *exts, const char *name)
+{
+    const char *p = exts;
+    size_t n = strlen(name);
+
+    if (!exts) return 0;
+    while ((p = strstr(p, name)) != NULL) {
+        if ((p == exts || p[-1] == ' ') && (p[n] == ' ' || p[n] == '\0'))
+            return 1;
+        p += n;
+    }
+    return 0;
+}
+
+static char *next_line(Report *r)
+{
+    static char scratch[LINE_LEN];
+    if (r->nlines >= MAX_LINES)
+        return scratch;
+    return r->line[r->nlines++];
+}
+
+static const char *yn(int v) { return v ? "YES" : "NO"; }
+
+static void query_caps(Report *r, int vsync)
+{
+    const char *vendor, *renderer, *version, *exts;
+    int maj = 0, min = 0, depth, stencil, dbuf, maxtex = 0;
+    int ver14, has_depth, has_shadow, has_fbo, has_npot, has_mt;
+    int i;
+
+    r->nlines = 0;
+    vendor   = (const char *)glGetString(GL_VENDOR);
+    renderer = (const char *)glGetString(GL_RENDERER);
+    version  = (const char *)glGetString(GL_VERSION);
+    exts     = (const char *)glGetString(GL_EXTENSIONS);
+    if (!vendor) vendor = "?";
+    if (!renderer) renderer = "?";
+    if (!version) version = "?";
+    sscanf(version, "%d.%d", &maj, &min);
+    glGetIntegerv(GL_MAX_TEXTURE_SIZE, &maxtex);
+    plat_gl_bits(&depth, &stencil, &dbuf);
+
+    ver14      = (maj > 1 || (maj == 1 && min >= 4));
+    has_depth  = ver14 || ext_has(exts, "GL_ARB_depth_texture");
+    has_shadow = ver14 || ext_has(exts, "GL_ARB_shadow");
+    has_fbo    = maj >= 3 || ext_has(exts, "GL_EXT_framebuffer_object")
+                          || ext_has(exts, "GL_ARB_framebuffer_object");
+    has_npot   = maj >= 2 || ext_has(exts, "GL_ARB_texture_non_power_of_two");
+    has_mt     = (maj > 1 || (maj == 1 && min >= 3))
+                          || ext_has(exts, "GL_ARB_multitexture");
+
+    SDL_snprintf(next_line(r), LINE_LEN, "VENDOR: %s", vendor);
+    SDL_snprintf(next_line(r), LINE_LEN, "RENDERER: %s", renderer);
+    SDL_snprintf(next_line(r), LINE_LEN, "VERSION: %s", version);
+    SDL_snprintf(next_line(r), LINE_LEN, "DEPTH BITS: %d  STENCIL BITS: %d  DOUBLE BUFFER: %s",
+                 depth, stencil, yn(dbuf));
+    SDL_snprintf(next_line(r), LINE_LEN, "VSYNC: %s  MAX TEXTURE: %d", yn(vsync), maxtex);
+    SDL_snprintf(next_line(r), LINE_LEN, "DEPTH TEXTURE: %s  SHADOW COMPARE: %s",
+                 yn(has_depth), yn(has_shadow));
+    SDL_snprintf(next_line(r), LINE_LEN, "FBO: %s  NPOT TEXTURES: %s  MULTITEXTURE: %s",
+                 yn(has_fbo), yn(has_npot), yn(has_mt));
+    SDL_snprintf(next_line(r), LINE_LEN, "STENCIL BUFFER: %s", yn(stencil > 0));
+    SDL_snprintf(next_line(r), LINE_LEN, "SHADOW MAPPING: %s",
+                 (has_depth && has_shadow)
+                     ? (has_fbo ? "POSSIBLE (FBO)" : "POSSIBLE (COPY TO TEXTURE)")
+                     : "NOT AVAILABLE - USE PROJECTED SHADOWS");
+
+    for (i = 0; i < r->nlines; i++)
+        SDL_Log("%s", r->line[i]);
+}
+
+/* ------------------------------------------------------------------ */
+/* sky / time of day                                                   */
+
+static void sky_update(Sky *s, float hour)
+{
+    static const float c_white[3]   = { 1.00f, 0.97f, 0.90f };
+    static const float c_orange[3]  = { 1.00f, 0.52f, 0.22f };
+    static const float c_moon[3]    = { 0.15f, 0.19f, 0.30f };
+    static const float n_amb[3]     = { 0.07f, 0.08f, 0.16f };
+    static const float d_amb[3]     = { 0.32f, 0.34f, 0.40f };
+    static const float n_fill[3]    = { 0.025f, 0.035f, 0.07f };
+    static const float d_fill[3]    = { 0.16f, 0.20f, 0.28f };
+    static const float n_hor[3]     = { 0.05f, 0.06f, 0.12f };
+    static const float d_hor[3]     = { 0.82f, 0.78f, 0.68f };
+    static const float n_zen[3]     = { 0.015f, 0.03f, 0.09f };
+    static const float d_zen[3]     = { 0.28f, 0.50f, 0.84f };
+    static const float tw_tint[3]   = { 0.45f, 0.20f, 0.05f };
+    float a, elev, k, warm, twil, v, moon;
+    Vec3 d;
+    int i;
+
+    a = (hour - 6.0f) / 12.0f * PI_F;     /* sunrise 06:00, sunset 18:00 */
+    elev = m_sin(a);
+    d = v3_norm(v3(m_cos(a), elev, 0.35f));
+    k = m_smooth(-0.05f, 0.25f, elev);
+    warm = 1.0f - m_clampf(elev * 3.0f, 0.0f, 1.0f);
+    twil = m_clampf(1.0f - m_fabs(elev) / 0.25f, 0.0f, 1.0f);
+
+    s->sun_dir[0] = d.x; s->sun_dir[1] = d.y; s->sun_dir[2] = d.z; s->sun_dir[3] = 0.0f;
+    s->fill_dir[0] = 0.0f; s->fill_dir[1] = 1.0f; s->fill_dir[2] = 0.0f; s->fill_dir[3] = 0.0f;
+    for (i = 0; i < 3; i++) {
+        s->sun_col[i]  = m_lerpf(c_white[i], c_orange[i], warm) * k;
+        s->ambient[i]  = m_lerpf(n_amb[i], d_amb[i], k);
+        s->fill_col[i] = m_lerpf(n_fill[i], d_fill[i], k);
+        v = m_lerpf(n_hor[i], d_hor[i], k) + tw_tint[i] * twil * 0.5f;
+        s->horizon[i]  = m_clampf(v, 0.0f, 1.0f);
+        s->zenith[i]   = m_lerpf(n_zen[i], d_zen[i], k);
+    }
+    s->sun_col[3] = s->fill_col[3] = s->ambient[3] = 1.0f;
+
+    /* moon: opposite the sun, fades in once the sun is well below the horizon */
+    moon = m_smooth(0.05f, -0.25f, elev);
+    s->moon_dir[0] = -d.x; s->moon_dir[1] = -d.y; s->moon_dir[2] = -d.z; s->moon_dir[3] = 0.0f;
+    for (i = 0; i < 3; i++)
+        s->moon_col[i] = c_moon[i] * moon;
+    s->moon_col[3] = 1.0f;
+
+    s->sun_vec[0] = d.x; s->sun_vec[1] = d.y; s->sun_vec[2] = d.z;
+    s->sun_warm = warm;
+    s->sun_vis = m_smooth(-0.12f, 0.0f, elev);
+    s->moon_vis = moon;
+}
+
+/* ------------------------------------------------------------------ */
+/* rendering                                                           */
+
+#define DISC_SEG  32
+#define SKY_DIST  3000.0f
+#define DOME_SEG  24
+
+/* Sky dome: bands by elevation angle, drawn in 3D with only the camera
+ * rotation loaded, so the horizon follows both pitch and roll. */
+static void draw_sky_dome(const Sky *s, const float rot[16])
+{
+    static const float elev_deg[8] = { 0.0f, 5.0f, 10.0f, 20.0f, 30.0f, 45.0f, 60.0f, 90.0f };
+    float e0, e1, r0, r1, y0, y1, t0, t1, a0, a1, c0[3], c1[3];
+    int i, j, k;
+
+    glLoadMatrixf(rot);
+    glDisable(GL_DEPTH_TEST);
+    glDisable(GL_LIGHTING);
+    glDisable(GL_FOG);
+    glDisable(GL_CULL_FACE);
+    glDisable(GL_BLEND);
+    glPolygonMode(GL_FRONT_AND_BACK, GL_FILL);
+    glShadeModel(GL_SMOOTH);              /* the 3D pass leaves GL_FLAT set */
+
+    glBegin(GL_QUADS);
+    for (j = 0; j < 7; j++) {
+        e0 = elev_deg[j] * PI_F / 180.0f;
+        e1 = elev_deg[j + 1] * PI_F / 180.0f;
+        t0 = m_clampf(elev_deg[j] / 40.0f, 0.0f, 1.0f);
+        t1 = m_clampf(elev_deg[j + 1] / 40.0f, 0.0f, 1.0f);
+        for (k = 0; k < 3; k++) {
+            c0[k] = m_lerpf(s->horizon[k], s->zenith[k], t0);
+            c1[k] = m_lerpf(s->horizon[k], s->zenith[k], t1);
+        }
+        r0 = SKY_DIST * m_cos(e0);  y0 = SKY_DIST * m_sin(e0);
+        r1 = SKY_DIST * m_cos(e1);  y1 = SKY_DIST * m_sin(e1);
+        for (i = 0; i < DOME_SEG; i++) {
+            a0 = (float)i * 2.0f * PI_F / (float)DOME_SEG;
+            a1 = (float)(i + 1) * 2.0f * PI_F / (float)DOME_SEG;
+            glColor3f(c0[0], c0[1], c0[2]);
+            glVertex3f(r0 * m_cos(a0), y0, r0 * m_sin(a0));
+            glVertex3f(r0 * m_cos(a1), y0, r0 * m_sin(a1));
+            glColor3f(c1[0], c1[1], c1[2]);
+            glVertex3f(r1 * m_cos(a1), y1, r1 * m_sin(a1));
+            glVertex3f(r1 * m_cos(a0), y1, r1 * m_sin(a0));
+        }
+    }
+    glEnd();
+}
+
+/* Stylised sky disc: soft halo plus a flat solid core. Drawn as a
+ * camera-facing billboard far away; call with only the camera rotation loaded
+ * in the modelview matrix and depth testing off. */
+static void draw_sky_disc(const float dir[3], float radius, const float col[3],
+                          float alpha)
+{
+    Vec3 d, r, u, c, p;
+    float ang, rad;
+    int i;
+
+    if (alpha <= 0.002f)
+        return;
+    d = v3_norm(v3(dir[0], dir[1], dir[2]));
+    r = v3_cross(d, v3(0.0f, 1.0f, 0.0f));
+    if (v3_len(r) < 0.01f) r = v3(1.0f, 0.0f, 0.0f);
+    r = v3_norm(r);
+    u = v3_cross(r, d);
+    c = v3_scale(d, SKY_DIST);
+    radius *= SKY_DIST;
+
+    /* halo: centre translucent, edge fully transparent */
+    glBegin(GL_TRIANGLE_FAN);
+    glColor4f(col[0], col[1], col[2], alpha * 0.40f);
+    glVertex3f(c.x, c.y, c.z);
+    glColor4f(col[0], col[1], col[2], 0.0f);
+    for (i = 0; i <= DISC_SEG; i++) {
+        ang = (float)i * 2.0f * PI_F / (float)DISC_SEG;
+        rad = radius * 4.5f;
+        p = v3_add(c, v3_add(v3_scale(r, m_cos(ang) * rad), v3_scale(u, m_sin(ang) * rad)));
+        glVertex3f(p.x, p.y, p.z);
+    }
+    glEnd();
+
+    /* flat core */
+    glBegin(GL_TRIANGLE_FAN);
+    glColor4f(col[0], col[1], col[2], alpha);
+    glVertex3f(c.x, c.y, c.z);
+    for (i = 0; i <= DISC_SEG; i++) {
+        ang = (float)i * 2.0f * PI_F / (float)DISC_SEG;
+        p = v3_add(c, v3_add(v3_scale(r, m_cos(ang) * radius), v3_scale(u, m_sin(ang) * radius)));
+        glVertex3f(p.x, p.y, p.z);
+    }
+    glEnd();
+}
+
+static float disc_scale(float elev_y)
+{
+    return m_lerpf(1.0f, 0.55f, m_smooth(0.05f, 0.85f, elev_y));
+}
+
+static void draw_celestials(const Sky *s)
+{
+    static const float sun_hi[3]  = { 1.00f, 0.95f, 0.72f };
+    static const float sun_lo[3]  = { 1.00f, 0.50f, 0.18f };
+    static const float moon_c[3]  = { 0.82f, 0.88f, 1.00f };
+    float sc[3], md[3];
+    int i;
+
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    for (i = 0; i < 3; i++) {
+        sc[i] = m_lerpf(sun_hi[i], sun_lo[i], s->sun_warm);
+        md[i] = -s->sun_vec[i];
+    }
+    /* both discs shrink as they climb: full size at the horizon, ~55% high up */
+    draw_sky_disc(s->sun_vec, 0.042f * disc_scale(s->sun_vec[1]), sc, s->sun_vis);
+    draw_sky_disc(md, 0.030f * disc_scale(md[1]), moon_c, s->moon_vis);
+    glDisable(GL_BLEND);
+}
+
+static void apply_lights(const Sky *s)
+{
+    static const float zero[4] = { 0.0f, 0.0f, 0.0f, 1.0f };
+
+    glLightModelfv(GL_LIGHT_MODEL_AMBIENT, s->ambient);
+    glLightfv(GL_LIGHT0, GL_POSITION, s->sun_dir);
+    glLightfv(GL_LIGHT0, GL_AMBIENT, zero);
+    glLightfv(GL_LIGHT0, GL_DIFFUSE, s->sun_col);
+    glLightfv(GL_LIGHT0, GL_SPECULAR, zero);
+    glLightfv(GL_LIGHT1, GL_POSITION, s->fill_dir);
+    glLightfv(GL_LIGHT1, GL_AMBIENT, zero);
+    glLightfv(GL_LIGHT1, GL_DIFFUSE, s->fill_col);
+    glLightfv(GL_LIGHT1, GL_SPECULAR, zero);
+    glLightfv(GL_LIGHT2, GL_POSITION, s->moon_dir);
+    glLightfv(GL_LIGHT2, GL_AMBIENT, zero);
+    glLightfv(GL_LIGHT2, GL_DIFFUSE, s->moon_col);
+    glLightfv(GL_LIGHT2, GL_SPECULAR, zero);
+}
+
+/* ------------------------------------------------------------------ */
+/* scene                                                               */
+
+#define START_Z   960.0f
+
+typedef struct Scene {
+    Aircraft ac;
+    Camera cam;
+    Mesh ac_mesh;
+    Mesh runway;
+    Terrain terrain;
+} Scene;
+
+static Scene g_scene;
+
+/* Joystick mapping: change these to suit your stick. Throttle stays on the
+ * keyboard (W/S) unless JOY_AXIS_THROTTLE is set to an axis number. */
+#define JOY_AXIS_ROLL      0
+#define JOY_AXIS_PITCH     1
+#define JOY_AXIS_YAW       (-1)   /* many sticks have a throttle slider here; use A/D */
+#define JOY_AXIS_THROTTLE  (-1)
+#define JOY_BTN_BRAKE      0
+#define JOY_BTN_GEAR       1
+#define JOY_BTN_CAMERA     2
+
+static void reset_flight(Scene *sc)
+{
+    aircraft_init(&sc->ac, &DEF_G91Y, v3(0.0f, 0.0f, START_Z), 0.0f);
+    camera_init(&sc->cam, &sc->ac);
+}
+
+static float approach(float cur, float target, float rate, float dt)
+{
+    float d = target - cur, step = rate * dt;
+    if (d > step) return cur + step;
+    if (d < -step) return cur - step;
+    return target;
+}
+
+static float deadzone(float v)
+{
+    if (m_fabs(v) < 0.08f) return 0.0f;
+    return v > 0.0f ? (v - 0.08f) / 0.92f : (v + 0.08f) / 0.92f;
+}
+
+static void draw_hud(const App *app, const Scene *sc, const Report *rep,
+                     int w, int h, int tris)
+{
+    const Aircraft *a = &sc->ac;
+    char buf[160];
+    int hh, mm, i, hdg;
+    float ttg;
+
+    font_begin(w, h);
+    hh = (int)app->hour;
+    mm = (int)((app->hour - (float)hh) * 60.0f);
+    SDL_snprintf(buf, sizeof(buf), "FPS %.1f  FRAME %.2f MS  TRIS %d  TIME %02d:%02d",
+                 app->fps, app->frame_ms, tris, hh, mm);
+    font_text(8.0f, 8.0f, 2.0f, 1.0f, 1.0f, 1.0f, buf);
+#ifdef _DEBUG
+    font_text((float)w - 120.0f, 8.0f, 2.0f, 1.0f, 0.4f, 0.4f, "DEBUG");
+#endif
+
+    hdg = (int)(m_atan2(a->fwd.x, -a->fwd.z) * 57.29578f + 0.5f);
+    if (hdg < 0) hdg += 360;
+    hdg %= 360;
+    SDL_snprintf(buf, sizeof(buf), "SPD %d KMH  ALT %d M  AGL %d M  VS %.1f M/S",
+                 (int)(a->speed * 3.6f), (int)a->pos.y, (int)a->agl, a->vsi);
+    font_text(8.0f, (float)h - 66.0f, 2.0f, 0.7f, 1.0f, 0.7f, buf);
+    SDL_snprintf(buf, sizeof(buf), "HDG %03d  THR %d%%  G %.1f  AOA %.1f  GEAR %s",
+                 hdg, (int)(a->throttle * 100.0f + 0.5f), a->g_load,
+                 a->alpha * 57.2958f, a->gear_down ? "DOWN" : "UP");
+    font_text(8.0f, (float)h - 44.0f, 2.0f, 0.7f, 1.0f, 0.7f, buf);
+    font_text(8.0f, (float)h - 20.0f, 1.0f, 0.9f, 0.9f, 0.9f,
+              "ARROWS PITCH/ROLL  A/D RUDDER  W/S THROTTLE  B BRAKE  G GEAR  C CAMERA  R RESTART  SPACE PAUSE  F1 REPORT  F2 WIRE  F3 FOG  F4 LIGHT  F5 VSYNC  F6 TIME  [ ] HOUR");
+
+    if (sc->cam.mode == CAM_COCKPIT)
+        font_text((float)w * 0.5f - 6.0f, (float)h * 0.5f - 8.0f, 2.0f, 0.8f, 1.0f, 0.8f, "+");
+
+    if (a->crashed) {
+        SDL_snprintf(buf, sizeof(buf), "CRASHED - %s", a->crash_reason);
+        font_text((float)w * 0.5f - (float)strlen(buf) * 6.0f,
+                  (float)h * 0.35f, 2.0f, 1.0f, 0.3f, 0.3f, buf);
+        font_text((float)w * 0.5f - 108.0f, (float)h * 0.35f + 28.0f,
+                  2.0f, 1.0f, 1.0f, 1.0f, "PRESS R TO RESTART");
+    } else if (a->stalled) {
+        font_text((float)w * 0.5f - 30.0f, (float)h * 0.30f, 3.0f, 1.0f, 0.8f, 0.2f, "STALL");
+    } else if (!a->on_ground && a->vsi < -1.0f) {
+        ttg = a->agl / -a->vsi;                       /* seconds to impact at this sink rate */
+        if (ttg < 5.0f && a->agl < 400.0f)
+            font_text((float)w * 0.5f - 48.0f, (float)h * 0.30f, 3.0f, 1.0f, 0.3f, 0.3f, "PULL UP");
+    }
+
+    if (app->show_report) {
+        for (i = 0; i < rep->nlines; i++)
+            font_text(8.0f, 34.0f + (float)i * 14.0f, 1.5f, 1.0f, 0.9f, 0.5f, rep->line[i]);
+    }
+    font_end();
+}
+
+static void render(const App *app, const Sky *sky, Scene *sc, const Report *rep, int w, int h)
+{
+    double top, right;
+    float rot[16], view[16], mdl[16], fogc[4];
+    int tris;
+
+    glViewport(0, 0, w, h);
+    glClearColor(sky->horizon[0], sky->horizon[1], sky->horizon[2], 1.0f);
+    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+
+    glMatrixMode(GL_PROJECTION);
+    glLoadIdentity();
+    top = 2.0 * m_tan(30.0f * PI_F / 180.0f);          /* near plane 2 m, 60 deg vertical FOV */
+    right = top * (double)w / (double)(h > 0 ? h : 1);
+    glFrustum(-right, right, -top, top, 2.0, 9000.0);
+    glMatrixMode(GL_MODELVIEW);
+
+    camera_rotation_matrix(&sc->cam, rot);
+    camera_view_matrix(&sc->cam, view);
+
+    /* sky dome, sun and moon: camera rotation only, behind everything */
+    draw_sky_dome(sky, rot);
+    glLoadMatrixf(rot);
+    draw_celestials(sky);
+
+    /* world */
+    glLoadMatrixf(view);
+    glEnable(GL_DEPTH_TEST);
+    glDepthFunc(GL_LEQUAL);
+    glEnable(GL_CULL_FACE);
+    glCullFace(GL_BACK);
+    glFrontFace(GL_CCW);
+    glShadeModel(GL_FLAT);
+    glPolygonMode(GL_FRONT_AND_BACK, app->wire ? GL_LINE : GL_FILL);
+
+    if (app->fog_on) {
+        fogc[0] = sky->horizon[0]; fogc[1] = sky->horizon[1];
+        fogc[2] = sky->horizon[2]; fogc[3] = 1.0f;
+        glEnable(GL_FOG);
+        glFogi(GL_FOG_MODE, GL_LINEAR);
+        glFogf(GL_FOG_START, FOG_START);
+        glFogf(GL_FOG_END, FOG_END);
+        glFogfv(GL_FOG_COLOR, fogc);
+    } else {
+        glDisable(GL_FOG);
+    }
+
+    if (app->light_on) {
+        glEnable(GL_LIGHTING);
+        glEnable(GL_LIGHT0);
+        glEnable(GL_LIGHT1);
+        glEnable(GL_LIGHT2);
+        glEnable(GL_COLOR_MATERIAL);
+        glColorMaterial(GL_FRONT_AND_BACK, GL_AMBIENT_AND_DIFFUSE);
+        apply_lights(sky);        /* after the view matrix: the sun is fixed in the world */
+    } else {
+        glDisable(GL_LIGHTING);
+    }
+
+    tris = terrain_draw(&sc->terrain, sc->cam.pos, sc->cam.fwd, FOG_END);
+
+    glEnable(GL_POLYGON_OFFSET_FILL);
+    glPolygonOffset(-2.0f, -2.0f);
+    mesh_draw(&sc->runway);
+    glDisable(GL_POLYGON_OFFSET_FILL);
+    tris += sc->runway.ntri;
+
+    if (sc->cam.mode != CAM_COCKPIT) {
+        aircraft_matrix(&sc->ac, mdl);
+        glPushMatrix();
+        glMultMatrixf(mdl);
+        mesh_draw(&sc->ac_mesh);
+        glPopMatrix();
+        tris += sc->ac_mesh.ntri;
+    }
+
+    glDisable(GL_LIGHTING);
+    glPolygonMode(GL_FRONT_AND_BACK, GL_FILL);
+    draw_hud(app, sc, rep, w, h, tris);
+}
+
+/* ------------------------------------------------------------------ */
+
+#ifdef _DEBUG
+static void gl_check(const char *where)
+{
+    GLenum e;
+    while ((e = glGetError()) != GL_NO_ERROR)
+        SDL_Log("GL ERROR 0x%04X at %s", (unsigned)e, where);
+}
+#else
+#define gl_check(where) ((void)0)
+#endif
+
+int main(int argc, char *argv[])
+{
+    Input in;
+    App app;
+    Sky sky;
+    Report rep;
+    Scene *sc = &g_scene;
+    Controls ctl;
+    double accum = 0.0, fps_acc = 0.0;
+    unsigned long last, now;
+    int fps_frames = 0, w, h;
+    float kp = 0.0f, kr = 0.0f, ky = 0.0f, dtf, tgt;
+    double frame_ms;
+
+    (void)argc;
+    (void)argv;
+    memset(&in, 0, sizeof(in));
+    memset(&app, 0, sizeof(app));
+    memset(&ctl, 0, sizeof(ctl));
+    ctl.throttle_set = -1.0f;
+    app.hour = 15.5f;
+    app.fog_on = 1;
+    app.light_on = 1;
+    app.show_report = 0;
+
+    if (!plat_init(TITLE, WIN_W, WIN_H, 0))
+        return 1;
+    DBG(("Debug build (_DEBUG defined)"));
+    app.vsync = plat_set_vsync(1);
+
+    font_init();
+    DEF_G91Y.build(&sc->ac_mesh);
+    mesh_init(&sc->runway);
+    model_build_runway(&sc->runway);
+    terrain_build(&sc->terrain);
+    reset_flight(sc);
+    query_caps(&rep, app.vsync);
+    gl_check("init");
+    DBG(("terrain %d tris, aircraft %d tris", sc->terrain.total_tris, sc->ac_mesh.ntri));
+
+    last = plat_ticks();
+    while (!in.quit) {
+        now = plat_ticks();
+        frame_ms = (double)(now - last);
+        last = now;
+        if (frame_ms > 250.0) frame_ms = 250.0;
+        dtf = (float)(frame_ms / 1000.0);
+
+        plat_poll(&in);
+        if (in.pressed[KEY_ESC])   in.quit = 1;
+        if (in.pressed[KEY_SPACE]) app.paused = !app.paused;
+        if (in.pressed[KEY_F1])    app.show_report = !app.show_report;
+        if (in.pressed[KEY_F2])    app.wire = !app.wire;
+        if (in.pressed[KEY_F3])    app.fog_on = !app.fog_on;
+        if (in.pressed[KEY_F4])    app.light_on = !app.light_on;
+        if (in.pressed[KEY_F5])    app.vsync = plat_set_vsync(!app.vsync);
+        if (in.pressed[KEY_F6])    app.tod_auto = !app.tod_auto;
+        if (in.pressed[KEY_R])     { reset_flight(sc); kp = kr = ky = 0.0f; }
+        if (in.pressed[KEY_C] || in.joy_pressed[JOY_BTN_CAMERA]) {
+            camera_next_mode(&sc->cam);
+            camera_update(&sc->cam, &sc->ac, 0.0f);
+        }
+
+        /* flight controls: keys ramp smoothly, a joystick (if present) adds to them */
+        tgt = (in.down[KEY_DOWN] ? 1.0f : 0.0f) - (in.down[KEY_UP] ? 1.0f : 0.0f);
+        kp = approach(kp, tgt, tgt != 0.0f ? 3.0f : 6.0f, dtf);
+        tgt = (in.down[KEY_RIGHT] ? 1.0f : 0.0f) - (in.down[KEY_LEFT] ? 1.0f : 0.0f);
+        kr = approach(kr, tgt, tgt != 0.0f ? 4.0f : 8.0f, dtf);
+        tgt = (in.down[KEY_D] ? 1.0f : 0.0f) - (in.down[KEY_A] ? 1.0f : 0.0f);
+        ky = approach(ky, tgt, tgt != 0.0f ? 4.0f : 8.0f, dtf);
+        ctl.pitch = kp;
+        ctl.roll = kr;
+        ctl.yaw = ky;
+        ctl.brake = in.down[KEY_B] ? 1.0f : 0.0f;
+        ctl.throttle_rate = ((in.down[KEY_W] ? 1.0f : 0.0f) - (in.down[KEY_S] ? 1.0f : 0.0f)) * 0.4f;
+        ctl.throttle_set = -1.0f;
+        if (in.joy_present) {
+            ctl.roll  = m_clampf(ctl.roll  + deadzone(in.joy_axis[JOY_AXIS_ROLL]), -1.0f, 1.0f);
+            ctl.pitch = m_clampf(ctl.pitch + deadzone(in.joy_axis[JOY_AXIS_PITCH]), -1.0f, 1.0f);
+            if (JOY_AXIS_YAW >= 0)
+                ctl.yaw = m_clampf(ctl.yaw + deadzone(in.joy_axis[JOY_AXIS_YAW]), -1.0f, 1.0f);
+            if (in.joy_down[JOY_BTN_BRAKE]) ctl.brake = 1.0f;
+            if (JOY_AXIS_THROTTLE >= 0)
+                ctl.throttle_set = m_clampf((1.0f - in.joy_axis[JOY_AXIS_THROTTLE]) * 0.5f, 0.0f, 1.0f);
+        }
+        if (in.pressed[KEY_G] || in.joy_pressed[JOY_BTN_GEAR])
+            ctl.gear_toggle = 1;
+
+        accum += frame_ms;
+        while (accum >= SIM_DT_MS) {
+            float dt = (float)(SIM_DT_MS / 1000.0);
+            if (!app.paused) {
+                app.time += dt;
+                aircraft_step(&sc->ac, &ctl, dt);
+                ctl.gear_toggle = 0;               /* consumed */
+                camera_update(&sc->cam, &sc->ac, dt);
+                if (app.tod_auto) app.hour += dt * 0.5f;
+            }
+            if (in.down[KEY_RBRACKET]) app.hour += dt * 2.0f;
+            if (in.down[KEY_LBRACKET]) app.hour -= dt * 2.0f;
+            if (app.hour >= 24.0f) app.hour -= 24.0f;
+            if (app.hour < 0.0f)   app.hour += 24.0f;
+            accum -= SIM_DT_MS;
+        }
+
+        sky_update(&sky, app.hour);
+        plat_size(&w, &h);
+        render(&app, &sky, sc, &rep, w, h);
+        gl_check("render");
+        plat_swap();
+
+        fps_frames++;
+        fps_acc += frame_ms;
+        if (fps_acc >= 500.0) {
+            app.fps = (double)fps_frames * 1000.0 / fps_acc;
+            app.frame_ms = fps_acc / (double)fps_frames;
+            DBG(("fps %.1f  frame %.2f ms  spd %.0f  alt %.0f", app.fps, app.frame_ms,
+                 (double)sc->ac.speed, (double)sc->ac.pos.y));
+            fps_frames = 0;
+            fps_acc = 0.0;
+        }
+        if (!app.vsync)
+            plat_delay(1);
+    }
+
+    mesh_free(&sc->ac_mesh);
+    mesh_free(&sc->runway);
+    terrain_free(&sc->terrain);
+    font_shutdown();
+    plat_shutdown();
+    return 0;
+}

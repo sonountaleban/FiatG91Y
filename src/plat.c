@@ -1,0 +1,185 @@
+#include "glh.h"
+#include "plat.h"
+
+static SDL_Window *g_win = NULL;
+static SDL_GLContext g_ctx = NULL;
+static SDL_Joystick *g_joy = NULL;
+
+int plat_init(const char *title, int w, int h, int fullscreen)
+{
+    /* depth/stencil fallbacks: ask for the best, accept less */
+    static const int cfg[3][2] = { {24, 8}, {24, 0}, {16, 0} };
+    Uint32 flags;
+    int i;
+
+    if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_TIMER | SDL_INIT_JOYSTICK) != 0) {
+        SDL_Log("SDL_Init failed: %s", SDL_GetError());
+        return 0;
+    }
+
+    flags = SDL_WINDOW_OPENGL | SDL_WINDOW_RESIZABLE;
+    if (fullscreen)
+        flags |= SDL_WINDOW_FULLSCREEN_DESKTOP;
+
+    for (i = 0; i < 3; i++) {
+        SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, 1);
+        SDL_GL_SetAttribute(SDL_GL_DEPTH_SIZE, cfg[i][0]);
+        SDL_GL_SetAttribute(SDL_GL_STENCIL_SIZE, cfg[i][1]);
+        g_win = SDL_CreateWindow(title, SDL_WINDOWPOS_CENTERED,
+                                 SDL_WINDOWPOS_CENTERED, w, h, flags);
+        if (!g_win) {
+            SDL_Log("CreateWindow (depth %d stencil %d) failed: %s",
+                    cfg[i][0], cfg[i][1], SDL_GetError());
+            continue;
+        }
+        g_ctx = SDL_GL_CreateContext(g_win);
+        if (g_ctx)
+            break;
+        SDL_Log("CreateContext (depth %d stencil %d) failed: %s",
+                cfg[i][0], cfg[i][1], SDL_GetError());
+        SDL_DestroyWindow(g_win);
+        g_win = NULL;
+    }
+    if (!g_ctx) {
+        SDL_Quit();
+        return 0;
+    }
+    if (SDL_NumJoysticks() > 0) {
+        g_joy = SDL_JoystickOpen(0);
+        if (g_joy)
+            SDL_Log("Joystick: %s", SDL_JoystickName(g_joy));
+    }
+    return 1;
+}
+
+void plat_shutdown(void)
+{
+    if (g_joy) SDL_JoystickClose(g_joy);
+    g_joy = NULL;
+    if (g_ctx) SDL_GL_DeleteContext(g_ctx);
+    if (g_win) SDL_DestroyWindow(g_win);
+    g_ctx = NULL;
+    g_win = NULL;
+    SDL_Quit();
+}
+
+static int key_from_scancode(int sc)
+{
+    switch (sc) {
+    case SDL_SCANCODE_ESCAPE:       return KEY_ESC;
+    case SDL_SCANCODE_SPACE:        return KEY_SPACE;
+    case SDL_SCANCODE_UP:           return KEY_UP;
+    case SDL_SCANCODE_DOWN:         return KEY_DOWN;
+    case SDL_SCANCODE_LEFT:         return KEY_LEFT;
+    case SDL_SCANCODE_RIGHT:        return KEY_RIGHT;
+    case SDL_SCANCODE_A:            return KEY_A;
+    case SDL_SCANCODE_D:            return KEY_D;
+    case SDL_SCANCODE_W:            return KEY_W;
+    case SDL_SCANCODE_S:            return KEY_S;
+    case SDL_SCANCODE_B:            return KEY_B;
+    case SDL_SCANCODE_G:            return KEY_G;
+    case SDL_SCANCODE_C:            return KEY_C;
+    case SDL_SCANCODE_R:            return KEY_R;
+    case SDL_SCANCODE_F1:           return KEY_F1;
+    case SDL_SCANCODE_F2:           return KEY_F2;
+    case SDL_SCANCODE_F3:           return KEY_F3;
+    case SDL_SCANCODE_F4:           return KEY_F4;
+    case SDL_SCANCODE_F5:           return KEY_F5;
+    case SDL_SCANCODE_F6:           return KEY_F6;
+    case SDL_SCANCODE_LEFTBRACKET:  return KEY_LBRACKET;
+    case SDL_SCANCODE_RIGHTBRACKET: return KEY_RBRACKET;
+    default:                        return -1;
+    }
+}
+
+void plat_poll(Input *in)
+{
+    SDL_Event e;
+    int k, i;
+
+    for (i = 0; i < KEY_COUNT; i++)
+        in->pressed[i] = 0;
+    for (i = 0; i < JOY_MAX_BUTTONS; i++)
+        in->joy_pressed[i] = 0;
+    in->resized = 0;
+
+    while (SDL_PollEvent(&e)) {
+        switch (e.type) {
+        case SDL_QUIT:
+            in->quit = 1;
+            break;
+        case SDL_KEYDOWN:
+            k = key_from_scancode((int)e.key.keysym.scancode);
+            if (k >= 0) {
+                if (!e.key.repeat)
+                    in->pressed[k] = 1;
+                in->down[k] = 1;
+            }
+            break;
+        case SDL_KEYUP:
+            k = key_from_scancode((int)e.key.keysym.scancode);
+            if (k >= 0)
+                in->down[k] = 0;
+            break;
+        case SDL_JOYBUTTONDOWN:
+            if (e.jbutton.button < JOY_MAX_BUTTONS) {
+                in->joy_pressed[e.jbutton.button] = 1;
+                in->joy_down[e.jbutton.button] = 1;
+            }
+            break;
+        case SDL_JOYBUTTONUP:
+            if (e.jbutton.button < JOY_MAX_BUTTONS)
+                in->joy_down[e.jbutton.button] = 0;
+            break;
+        case SDL_WINDOWEVENT:
+            if (e.window.event == SDL_WINDOWEVENT_SIZE_CHANGED)
+                in->resized = 1;
+            break;
+        default:
+            break;
+        }
+    }
+
+    in->joy_present = (g_joy != NULL);
+    if (g_joy) {
+        int na = SDL_JoystickNumAxes(g_joy);
+        for (i = 0; i < JOY_MAX_AXES; i++)
+            in->joy_axis[i] = (i < na)
+                ? (float)SDL_JoystickGetAxis(g_joy, i) / 32767.0f : 0.0f;
+    }
+}
+
+void plat_swap(void)
+{
+    SDL_GL_SwapWindow(g_win);
+}
+
+int plat_set_vsync(int on)
+{
+    if (SDL_GL_SetSwapInterval(on ? 1 : 0) != 0)
+        return 0;
+    return SDL_GL_GetSwapInterval() != 0;
+}
+
+void plat_size(int *w, int *h)
+{
+    SDL_GetWindowSize(g_win, w, h);
+}
+
+void plat_gl_bits(int *depth, int *stencil, int *dbuf)
+{
+    *depth = 0; *stencil = 0; *dbuf = 0;
+    SDL_GL_GetAttribute(SDL_GL_DEPTH_SIZE, depth);
+    SDL_GL_GetAttribute(SDL_GL_STENCIL_SIZE, stencil);
+    SDL_GL_GetAttribute(SDL_GL_DOUBLEBUFFER, dbuf);
+}
+
+unsigned long plat_ticks(void)
+{
+    return (unsigned long)SDL_GetTicks();
+}
+
+void plat_delay(unsigned long ms)
+{
+    SDL_Delay((Uint32)ms);
+}

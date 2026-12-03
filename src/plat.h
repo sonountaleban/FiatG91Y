@@ -1,0 +1,56 @@
+/* plat.h - thin platform layer. Everything SDL-window/input/time related lives
+ * behind this header, so a port only has to look at plat.c. */
+#ifndef PLAT_H
+#define PLAT_H
+
+typedef enum KeyId {
+    KEY_ESC,
+    KEY_SPACE,
+    KEY_UP,
+    KEY_DOWN,
+    KEY_LEFT,
+    KEY_RIGHT,
+    KEY_A,
+    KEY_D,
+    KEY_W,
+    KEY_S,
+    KEY_B,
+    KEY_G,
+    KEY_C,
+    KEY_R,
+    KEY_F1,
+    KEY_F2,
+    KEY_F3,
+    KEY_F4,
+    KEY_F5,
+    KEY_F6,
+    KEY_LBRACKET,
+    KEY_RBRACKET,
+    KEY_COUNT
+} KeyId;
+
+#define JOY_MAX_AXES    6
+#define JOY_MAX_BUTTONS 12
+
+typedef struct Input {
+    int quit;
+    int resized;
+    int down[KEY_COUNT];     /* currently held */
+    int pressed[KEY_COUNT];  /* went down since the last plat_poll() */
+    int joy_present;
+    float joy_axis[JOY_MAX_AXES];            /* -1..1 */
+    int joy_down[JOY_MAX_BUTTONS];
+    int joy_pressed[JOY_MAX_BUTTONS];
+} Input;
+
+int  plat_init(const char *title, int w, int h, int fullscreen);
+void plat_shutdown(void);
+void plat_poll(Input *in);
+void plat_swap(void);
+int  plat_set_vsync(int on);          /* returns 1 if vsync is now on */
+void plat_size(int *w, int *h);
+void plat_gl_bits(int *depth, int *stencil, int *dbuf);
+unsigned long plat_ticks(void);       /* milliseconds */
+void plat_delay(unsigned long ms);
+
+#endif
