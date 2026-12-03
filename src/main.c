@@ -3,6 +3,7 @@
  * runway take-off and landing, terrain collision. F1 shows the GL report. */
 #include <stdio.h>
 #include <string.h>
+#include <stdlib.h>
 #include "glh.h"
 #include "plat.h"
 #include "vmath.h"
@@ -12,8 +13,6 @@
 #include "flight.h"
 #include "camera.h"
 
-#define WIN_W      1280
-#define WIN_H      720
 #define SIM_DT_MS  (1000.0 / 60.0)
 #define MAX_LINES  16
 #define LINE_LEN   96
@@ -194,7 +193,7 @@ static void sky_update(Sky *s, float hour)
 static void draw_sky_dome(const Sky *s, const float rot[16])
 {
     static const float elev_deg[8] = { 0.0f, 5.0f, 10.0f, 20.0f, 30.0f, 45.0f, 60.0f, 90.0f };
-    float e0, e1, r0, r1, y0, y1, t0, t1, a0, a1, c0[3], c1[3];
+    float e0, e1, r0, r1, ya, yb, t0, t1, a0, a1, c0[3], c1[3];
     int i, j, k;
 
     glLoadMatrixf(rot);
@@ -216,17 +215,17 @@ static void draw_sky_dome(const Sky *s, const float rot[16])
             c0[k] = m_lerpf(s->horizon[k], s->zenith[k], t0);
             c1[k] = m_lerpf(s->horizon[k], s->zenith[k], t1);
         }
-        r0 = SKY_DIST * m_cos(e0);  y0 = SKY_DIST * m_sin(e0);
-        r1 = SKY_DIST * m_cos(e1);  y1 = SKY_DIST * m_sin(e1);
+        r0 = SKY_DIST * m_cos(e0);  ya = SKY_DIST * m_sin(e0);
+        r1 = SKY_DIST * m_cos(e1);  yb = SKY_DIST * m_sin(e1);
         for (i = 0; i < DOME_SEG; i++) {
             a0 = (float)i * 2.0f * PI_F / (float)DOME_SEG;
             a1 = (float)(i + 1) * 2.0f * PI_F / (float)DOME_SEG;
             glColor3f(c0[0], c0[1], c0[2]);
-            glVertex3f(r0 * m_cos(a0), y0, r0 * m_sin(a0));
-            glVertex3f(r0 * m_cos(a1), y0, r0 * m_sin(a1));
+            glVertex3f(r0 * m_cos(a0), ya, r0 * m_sin(a0));
+            glVertex3f(r0 * m_cos(a1), ya, r0 * m_sin(a1));
             glColor3f(c1[0], c1[1], c1[2]);
-            glVertex3f(r1 * m_cos(a1), y1, r1 * m_sin(a1));
-            glVertex3f(r1 * m_cos(a0), y1, r1 * m_sin(a0));
+            glVertex3f(r1 * m_cos(a1), yb, r1 * m_sin(a1));
+            glVertex3f(r1 * m_cos(a0), yb, r1 * m_sin(a0));
         }
     }
     glEnd();
@@ -366,57 +365,75 @@ static float deadzone(float v)
     return v > 0.0f ? (v - 0.08f) / 0.92f : (v + 0.08f) / 0.92f;
 }
 
+static void text_center(int w, float y, float scale, float r, float g, float b, const char *s)
+{
+    font_text((float)w * 0.5f - (float)strlen(s) * 3.0f * scale, y, scale, r, g, b, s);
+}
+
 static void draw_hud(const App *app, const Scene *sc, const Report *rep,
                      int w, int h, int tris)
 {
     const Aircraft *a = &sc->ac;
     char buf[160];
     int hh, mm, i, hdg;
-    float ttg;
+    float sm, bg, lsm, lbg, y, ttg;
+
+    /* text scales and line heights follow the window size (640x480 .. HD) */
+    sm = w >= 960 ? 2.0f : 1.0f;
+    bg = sm + 1.0f;
+    lsm = 8.0f * sm + 2.0f;
+    lbg = 8.0f * bg + 4.0f;
 
     font_begin(w, h);
     hh = (int)app->hour;
     mm = (int)((app->hour - (float)hh) * 60.0f);
     SDL_snprintf(buf, sizeof(buf), "FPS %.1f  FRAME %.2f MS  TRIS %d  TIME %02d:%02d",
                  app->fps, app->frame_ms, tris, hh, mm);
-    font_text(8.0f, 8.0f, 2.0f, 1.0f, 1.0f, 1.0f, buf);
+    font_text(6.0f, 6.0f, bg, 1.0f, 1.0f, 1.0f, buf);
 #ifdef _DEBUG
-    font_text((float)w - 120.0f, 8.0f, 2.0f, 1.0f, 0.4f, 0.4f, "DEBUG");
+    font_text((float)w - 5.0f * 6.0f * sm - 8.0f, 6.0f + lbg, sm, 1.0f, 0.4f, 0.4f, "DEBUG");
 #endif
+
+    /* bottom block: two help lines, then two flight-data lines */
+    y = (float)h - lsm - 2.0f;                          /* second help line */
+    font_text(6.0f, y, sm, 0.9f, 0.9f, 0.9f,
+              "SPACE PAUSE  F1 REPORT  F2 WIRE  F3 FOG  F4 LIGHT  F5 VSYNC  F6 TIME  [ ] HOUR");
+    y -= lsm;
+    font_text(6.0f, y, sm, 0.9f, 0.9f, 0.9f,
+              "ARROWS PITCH/ROLL  A/D RUDDER  W/S THROTTLE  B BRAKE  G GEAR  C CAMERA  R RESTART");
 
     hdg = (int)(m_atan2(a->fwd.x, -a->fwd.z) * 57.29578f + 0.5f);
     if (hdg < 0) hdg += 360;
     hdg %= 360;
-    SDL_snprintf(buf, sizeof(buf), "SPD %d KMH  ALT %d M  AGL %d M  VS %.1f M/S",
-                 (int)(a->speed * 3.6f), (int)a->pos.y, (int)a->agl, a->vsi);
-    font_text(8.0f, (float)h - 66.0f, 2.0f, 0.7f, 1.0f, 0.7f, buf);
+    y -= lbg + 2.0f;
     SDL_snprintf(buf, sizeof(buf), "HDG %03d  THR %d%%  G %.1f  AOA %.1f  GEAR %s",
                  hdg, (int)(a->throttle * 100.0f + 0.5f), a->g_load,
                  a->alpha * 57.2958f, a->gear_down ? "DOWN" : "UP");
-    font_text(8.0f, (float)h - 44.0f, 2.0f, 0.7f, 1.0f, 0.7f, buf);
-    font_text(8.0f, (float)h - 20.0f, 1.0f, 0.9f, 0.9f, 0.9f,
-              "ARROWS PITCH/ROLL  A/D RUDDER  W/S THROTTLE  B BRAKE  G GEAR  C CAMERA  R RESTART  SPACE PAUSE  F1 REPORT  F2 WIRE  F3 FOG  F4 LIGHT  F5 VSYNC  F6 TIME  [ ] HOUR");
+    font_text(6.0f, y, bg, 0.7f, 1.0f, 0.7f, buf);
+    y -= lbg;
+    SDL_snprintf(buf, sizeof(buf), "SPD %d KMH  ALT %d M  AGL %d M  VS %.1f M/S",
+                 (int)(a->speed * 3.6f), (int)a->pos.y, (int)a->agl, a->vsi);
+    font_text(6.0f, y, bg, 0.7f, 1.0f, 0.7f, buf);
 
     if (sc->cam.mode == CAM_COCKPIT)
-        font_text((float)w * 0.5f - 6.0f, (float)h * 0.5f - 8.0f, 2.0f, 0.8f, 1.0f, 0.8f, "+");
+        text_center(w, (float)h * 0.5f - 4.0f * bg, bg, 0.8f, 1.0f, 0.8f, "+");
 
     if (a->crashed) {
         SDL_snprintf(buf, sizeof(buf), "CRASHED - %s", a->crash_reason);
-        font_text((float)w * 0.5f - (float)strlen(buf) * 6.0f,
-                  (float)h * 0.35f, 2.0f, 1.0f, 0.3f, 0.3f, buf);
-        font_text((float)w * 0.5f - 108.0f, (float)h * 0.35f + 28.0f,
-                  2.0f, 1.0f, 1.0f, 1.0f, "PRESS R TO RESTART");
+        text_center(w, (float)h * 0.30f, bg, 1.0f, 0.3f, 0.3f, buf);
+        text_center(w, (float)h * 0.30f + lbg + 4.0f, bg, 1.0f, 1.0f, 1.0f, "PRESS R TO RESTART");
     } else if (a->stalled) {
-        font_text((float)w * 0.5f - 30.0f, (float)h * 0.30f, 3.0f, 1.0f, 0.8f, 0.2f, "STALL");
+        text_center(w, (float)h * 0.30f, bg + 1.0f, 1.0f, 0.8f, 0.2f, "STALL");
     } else if (!a->on_ground && a->vsi < -1.0f) {
         ttg = a->agl / -a->vsi;                       /* seconds to impact at this sink rate */
         if (ttg < 5.0f && a->agl < 400.0f)
-            font_text((float)w * 0.5f - 48.0f, (float)h * 0.30f, 3.0f, 1.0f, 0.3f, 0.3f, "PULL UP");
+            text_center(w, (float)h * 0.30f, bg + 1.0f, 1.0f, 0.3f, 0.3f, "PULL UP");
     }
 
     if (app->show_report) {
+        y = 6.0f + lbg + lsm + 8.0f;
         for (i = 0; i < rep->nlines; i++)
-            font_text(8.0f, 34.0f + (float)i * 14.0f, 1.5f, 1.0f, 0.9f, 0.5f, rep->line[i]);
+            font_text(6.0f, y + (float)i * lsm, sm, 1.0f, 0.9f, 0.5f, rep->line[i]);
     }
     font_end();
 }
@@ -504,6 +521,79 @@ static void render(const App *app, const Sky *sky, Scene *sc, const Report *rep,
 
 /* ------------------------------------------------------------------ */
 
+/* ------------------------------------------------------------------ */
+/* command line                                                        */
+
+#define DEFAULT_W 640
+#define DEFAULT_H 480
+
+typedef struct Options {
+    int width, height;
+    int fullscreen;
+    int fps_cap;          /* 0 = unlimited */
+    int vsync;
+} Options;
+
+static void print_usage(const char *prog)
+{
+    printf("JetSim - Fiat G.91Y flight simulator\n\n"
+           "Usage: %s [options]\n\n"
+           "  -r, --res WxH      window / screen size, e.g. 800x600 (default %dx%d)\n"
+           "      --width N      window width\n"
+           "      --height N     window height\n"
+           "  -f, --fullscreen   full screen (switches the video mode to the given size)\n"
+           "      --fps N        frame rate cap, 0 = unlimited (default 60)\n"
+           "      --novsync      do not ask the driver for vsync\n"
+           "  -?, --help         show this help\n",
+           prog, DEFAULT_W, DEFAULT_H);
+}
+
+/* returns 1 = run, 0 = exit normally (help), -1 = exit with an error */
+static int parse_args(int argc, char *argv[], Options *o)
+{
+    int i, w, h;
+
+    for (i = 1; i < argc; i++) {
+        if (!strcmp(argv[i], "--help") || !strcmp(argv[i], "-?")) {
+            print_usage(argv[0]);
+            return 0;
+        } else if (!strcmp(argv[i], "--fullscreen") || !strcmp(argv[i], "-f")) {
+            o->fullscreen = 1;
+        } else if (!strcmp(argv[i], "--novsync")) {
+            o->vsync = 0;
+        } else if ((!strcmp(argv[i], "--res") || !strcmp(argv[i], "-r")) && i + 1 < argc) {
+            i++;
+            if (sscanf(argv[i], "%d%*[xX]%d", &w, &h) != 2) {
+                printf("Bad resolution '%s' (use WIDTHxHEIGHT)\n", argv[i]);
+                return -1;
+            }
+            o->width = w;
+            o->height = h;
+        } else if (!strcmp(argv[i], "--width") && i + 1 < argc) {
+            o->width = atoi(argv[++i]);
+        } else if (!strcmp(argv[i], "--height") && i + 1 < argc) {
+            o->height = atoi(argv[++i]);
+        } else if (!strcmp(argv[i], "--fps") && i + 1 < argc) {
+            o->fps_cap = atoi(argv[++i]);
+        } else {
+            printf("Unknown or incomplete option '%s'\n\n", argv[i]);
+            print_usage(argv[0]);
+            return -1;
+        }
+    }
+    if (o->width < 320 || o->width > 8192 || o->height < 200 || o->height > 8192) {
+        printf("Resolution %dx%d is out of range (320x200 .. 8192x8192)\n", o->width, o->height);
+        return -1;
+    }
+    if (o->fps_cap < 0 || o->fps_cap > 1000) {
+        printf("--fps must be between 0 and 1000\n");
+        return -1;
+    }
+    return 1;
+}
+
+/* ------------------------------------------------------------------ */
+
 #ifdef _DEBUG
 static void gl_check(const char *where)
 {
@@ -521,16 +611,24 @@ int main(int argc, char *argv[])
     App app;
     Sky sky;
     Report rep;
+    Options opt;
     Scene *sc = &g_scene;
     Controls ctl;
     double accum = 0.0, fps_acc = 0.0;
-    unsigned long last, now;
-    int fps_frames = 0, w, h;
+    unsigned long last, now, frame_end, target_ms;
+    int fps_frames = 0, w, h, r;
     float kp = 0.0f, kr = 0.0f, ky = 0.0f, dtf, tgt;
     double frame_ms;
 
-    (void)argc;
-    (void)argv;
+    opt.width = DEFAULT_W;
+    opt.height = DEFAULT_H;
+    opt.fullscreen = 0;
+    opt.fps_cap = 60;
+    opt.vsync = 1;
+    r = parse_args(argc, argv, &opt);
+    if (r <= 0)
+        return r < 0 ? 1 : 0;
+
     memset(&in, 0, sizeof(in));
     memset(&app, 0, sizeof(app));
     memset(&ctl, 0, sizeof(ctl));
@@ -540,10 +638,13 @@ int main(int argc, char *argv[])
     app.light_on = 1;
     app.show_report = 0;
 
-    if (!plat_init(TITLE, WIN_W, WIN_H, 0))
+    if (!plat_init(TITLE, opt.width, opt.height, opt.fullscreen))
         return 1;
     DBG(("Debug build (_DEBUG defined)"));
-    app.vsync = plat_set_vsync(1);
+    DBG(("options: %dx%d fullscreen %d fps cap %d vsync %d", opt.width, opt.height,
+         opt.fullscreen, opt.fps_cap, opt.vsync));
+    app.vsync = plat_set_vsync(opt.vsync);
+    target_ms = opt.fps_cap > 0 ? (unsigned long)(1000 / opt.fps_cap) : 0;
 
     font_init();
     DEF_G91Y.build(&sc->ac_mesh);
@@ -636,8 +737,13 @@ int main(int argc, char *argv[])
             fps_frames = 0;
             fps_acc = 0.0;
         }
-        if (!app.vsync)
-            plat_delay(1);
+
+        /* frame cap: some drivers (AROS) ignore vsync, so the app paces itself */
+        if (target_ms > 0) {
+            frame_end = plat_ticks();
+            if (frame_end - now < target_ms)
+                plat_delay(target_ms - (frame_end - now));
+        }
     }
 
     mesh_free(&sc->ac_mesh);

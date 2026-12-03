@@ -9,7 +9,7 @@
 #else
 #include <SDL.h>
 #include <SDL_opengl.h>
-#endif // __AROS__
+#endif /* __AROS__ */
 
 /* Debug logging: DBG(("fmt %d", x)) - double parentheses because C89 has no
  * variadic macros. Compiled out unless _DEBUG is defined. */

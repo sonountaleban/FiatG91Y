@@ -17,9 +17,11 @@ int plat_init(const char *title, int w, int h, int fullscreen)
         return 0;
     }
 
-    flags = SDL_WINDOW_OPENGL | SDL_WINDOW_RESIZABLE;
+    flags = SDL_WINDOW_OPENGL;
     if (fullscreen)
-        flags |= SDL_WINDOW_FULLSCREEN_DESKTOP;
+        flags |= SDL_WINDOW_FULLSCREEN;      /* real mode switch to w x h */
+    else
+        flags |= SDL_WINDOW_RESIZABLE;
 
     for (i = 0; i < 3; i++) {
         SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, 1);

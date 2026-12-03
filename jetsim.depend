@@ -513,7 +513,7 @@
 	"glh.h"
 	"font.h"
 
-1796325222 /mnt/myoldhd/home/peppe/Documents/Programmi_C/FiatG91Y/src/glh.h
+1796335787 /mnt/myoldhd/home/peppe/Documents/Programmi_C/FiatG91Y/src/glh.h
 	<SDL2/SDL.h>
 	<SDL2/SDL_opengl.h>
 	<SDL.h>
@@ -521,9 +521,10 @@
 
 1796167329 /mnt/myoldhd/home/peppe/Documents/Programmi_C/FiatG91Y/src/font.h
 
-1796325357 source:/mnt/myoldhd/home/peppe/Documents/Programmi_C/FiatG91Y/src/main.c
+1796335787 source:/mnt/myoldhd/home/peppe/Documents/Programmi_C/FiatG91Y/src/main.c
 	<stdio.h>
 	<string.h>
+	<stdlib.h>
 	"glh.h"
 	"plat.h"
 	"vmath.h"
@@ -542,7 +543,7 @@
 1796247739 source:/mnt/myoldhd/home/peppe/Documents/Programmi_C/FiatG91Y/src/models.c
 	"models.h"
 
-1796171000 source:/mnt/myoldhd/home/peppe/Documents/Programmi_C/FiatG91Y/src/plat.c
+1796335787 source:/mnt/myoldhd/home/peppe/Documents/Programmi_C/FiatG91Y/src/plat.c
 	"glh.h"
 	"plat.h"
 

@@ -7,6 +7,17 @@ Code::Blocks: open `jetsim.cbp` (flags come from `sdl2-config`).
 Debug build: `make DEBUG=1` (run `make clean` when switching) or the Code::Blocks "Debug" target
 (defines _DEBUG: GL error checks, console FPS log).
 If your SDL2 headers reject `-std=c89 -pedantic`, change it to `-std=gnu89` in the Makefile / project.
+AROS: build the `Debug_AROS` / `Release_AROS` Code::Blocks targets (they define `__AROS__`, which selects the
+`SDL2/` include paths in `glh.h`).
+
+## Command line
+```
+jetsim [-r WxH | --width N --height N] [-f] [--fps N] [--novsync] [--help]
+```
+Default is a 640x480 window at a 60 fps cap. `--fullscreen` switches the video mode to the requested size (so a low
+resolution really is rendered at that size, which matters with software rendering). `--fps 0` removes the frame cap.
+The frame cap is independent of vsync because some drivers (AROS) ignore the vsync request.
+Software rendering is fill-rate bound: use a smaller resolution first (e.g. `-r 320x240`).
 
 ## Flying
 You start on the runway (heading north, 960 m from the middle, parked). Full throttle (W), rotate at ~270 km/h
