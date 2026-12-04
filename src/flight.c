@@ -61,6 +61,7 @@ void aircraft_init(Aircraft *a, const AircraftDef *def, Vec3 pos, float heading)
     a->afterburner = 0;
     a->ab_level = 0.0f;
     a->mach = 0.0f;
+    a->thrust_pct = 0.0f;
     a->rho = RHO0;
     a->gear_down = 1;
     a->on_ground = 1;
@@ -223,6 +224,8 @@ static float engine_thrust(Aircraft *a, const AircraftDef *d, const AirData *air
     ram = 1.0f - 0.35f * a->mach + 0.55f * a->mach * a->mach;
     ram = m_clampf(ram, 0.6f, 1.3f);
     t_dry = d->thrust * (IDLE_FRAC + (1.0f - IDLE_FRAC) * a->engine);
+    a->thrust_pct = 100.0f * (IDLE_FRAC + (1.0f - IDLE_FRAC) * a->engine
+                              + (d->thrust_ab / d->thrust - 1.0f) * a->ab_level);
     t = t_dry + (d->thrust_ab - d->thrust) * a->ab_level;
     return t * m_pow(air->sigma, 0.85f) * ram;
 }

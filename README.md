@@ -32,10 +32,13 @@ hitting terrain crashes the aircraft; R restarts.
 | Up / Down | stick forward (nose down) / back (nose up) |
 | Left / Right | roll |
 | A / D | rudder (nosewheel steering on the ground) |
-| W / S | throttle up / down; at 100 % press W again = afterburner on/off (lowering the throttle cuts it) |
+| W / S | throttle up / down; at 100 % press W again = afterburner (lowering the throttle cuts it). The HUD shows thrust in % of max dry, up to ~150 % |
 | B | wheel brakes (hold) |
 | G | landing gear + flaps (retracts only above 4 m) |
 | C | chase / cockpit camera |
+| Keypad 1-9 | camera around the aircraft: 8 front, 2 rear, 4 left, 6 right, 7/9 front corners, 1/3 rear corners; 5 = default chase |
+| Keypad 0 / . | camera from above / from below |
+| Keypad + / - | zoom the camera in / out (works while paused, to inspect the model) |
 | R | restart on the runway |
 | Space | pause |
 | F1 | GL capability report |

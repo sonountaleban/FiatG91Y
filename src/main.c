@@ -323,30 +323,30 @@ static void apply_lights(const Sky *s)
 }
 
 /* ------------------------------------------------------------------ */
-/* afterburner flames: two nested translucent cones per nozzle          */
+/* afterburner flames: one translucent orange cone per nozzle           */
 
-static void flame_cone(float cx, float cy, float cz, float r, float len,
-                       float cr, float cg, float cb, float ca)
+static void flame_cone(float cx, float cy, float cz, float r, float len)
 {
     int i;
     float t;
 
     glBegin(GL_TRIANGLE_FAN);
-    glColor4f(cr, cg, cb, ca);                   /* tip, behind the nozzle (+Z) */
+    glColor4f(1.0f, 0.55f, 0.08f, 0.0f);         /* tip, behind the nozzle (+Z): fades out */
     glVertex3f(cx, cy, cz + len);
-    for (i = 0; i <= 10; i++) {
-        t = 6.2831853f * (float)i / 10.0f;
-        glColor4f(cr, cg * 0.8f, cb * 0.5f, ca * 1.6f > 1.0f ? 1.0f : ca * 1.6f);
+    for (i = 0; i <= 12; i++) {
+        t = 6.2831853f * (float)i / 12.0f;
+        glColor4f(1.0f, 0.5f, 0.05f, 0.6f);
         glVertex3f(cx + r * m_cos(t), cy + r * m_sin(t), cz);
     }
     glEnd();
 }
 
-/* Call with the aircraft model matrix applied. */
-static void draw_afterburner(const Aircraft *a, float time)
+/* Call with the aircraft model matrix applied. A steady orange cone per nozzle whose
+ * length follows the afterburner thrust (0 at dry power, full length at 150 %). */
+static void draw_afterburner(const Aircraft *a)
 {
     const AircraftDef *d = a->def;
-    float len, fl;
+    float len;
     int i;
 
     if (a->ab_level <= 0.01f)
@@ -357,15 +357,9 @@ static void draw_afterburner(const Aircraft *a, float time)
     glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
     glDepthMask(GL_FALSE);
     glShadeModel(GL_SMOOTH);
-    for (i = 0; i < d->nnozzle; i++) {
-        fl = 0.88f + 0.12f * m_sin(time * 47.0f + (float)i * 2.1f)
-                   + 0.06f * m_sin(time * 113.0f + (float)i);
-        len = 4.2f * a->ab_level * fl;
-        flame_cone(d->nozzle[i].x, d->nozzle[i].y, d->nozzle[i].z,
-                   d->nozzle_r * 1.15f, len, 1.0f, 0.42f, 0.05f, 0.30f);
-        flame_cone(d->nozzle[i].x, d->nozzle[i].y, d->nozzle[i].z,
-                   d->nozzle_r * 0.65f, len * 0.62f, 1.0f, 0.88f, 0.35f, 0.55f);
-    }
+    len = 4.2f * a->ab_level;
+    for (i = 0; i < d->nnozzle; i++)
+        flame_cone(d->nozzle[i].x, d->nozzle[i].y, d->nozzle[i].z, d->nozzle_r * 1.05f, len);
     glDepthMask(GL_TRUE);
     glDisable(GL_BLEND);
     glEnable(GL_CULL_FACE);
@@ -454,13 +448,16 @@ static void draw_hud(const App *app, const Scene *sc, const Report *rep,
     y -= lsm;
     font_text(6.0f, y, sm, 0.9f, 0.9f, 0.9f,
               "ARROWS PITCH/ROLL  A/D RUDDER  W/S THR (W AGAIN=AB)  B BRAKE  G GEAR  C CAMERA  R RESTART");
+    y -= lsm;
+    font_text(6.0f, y, sm, 0.9f, 0.9f, 0.9f,
+              "KEYPAD VIEWS: 1-9 AROUND  5 DEFAULT  0 TOP  . BELOW  + - ZOOM");
 
     hdg = (int)(m_atan2(a->fwd.x, -a->fwd.z) * 57.29578f + 0.5f);
     if (hdg < 0) hdg += 360;
     hdg %= 360;
     y -= lbg + 2.0f;
-    SDL_snprintf(buf, sizeof(buf), "HDG %03d  THR %d%%%s  G %.1f  AOA %.1f  GEAR %s",
-                 hdg, (int)(a->throttle * 100.0f + 0.5f), a->afterburner ? " AB" : "", a->g_load,
+    SDL_snprintf(buf, sizeof(buf), "HDG %03d  THR %d%%  G %.1f  AOA %.1f  GEAR %s",
+                 hdg, (int)(a->thrust_pct + 0.5f), a->g_load,
                  a->alpha * 57.2958f, a->gear_down ? "DOWN" : "UP");
     font_text(6.0f, y, bg, 0.7f, 1.0f, 0.7f, buf);
     y -= lbg;
@@ -568,7 +565,7 @@ static void render(const App *app, const Sky *sky, Scene *sc, const Report *rep,
             mesh_draw(&sc->ac_gear);
             tris += sc->ac_gear.ntri;
         }
-        draw_afterburner(&sc->ac, app->time);
+        draw_afterburner(&sc->ac);
         glPopMatrix();
     }
 
@@ -782,6 +779,23 @@ int main(int argc, char *argv[])
             camera_update(&sc->cam, &sc->ac, 0.0f);
         }
 
+        /* keypad camera: a ring of views around the aircraft (like looking down at a clock)
+         *   7 front-left   8 front   9 front-right
+         *   4 left         5 default 6 right
+         *   1 rear-left    2 rear    3 rear-right      0 top   . below   + / - zoom */
+        if (in.pressed[KEY_KP5] || in.pressed[KEY_KP2]) camera_default_view(&sc->cam);
+        if (in.pressed[KEY_KP8]) camera_set_view(&sc->cam, 180.0f, 10.0f);
+        if (in.pressed[KEY_KP4]) camera_set_view(&sc->cam, -90.0f, 6.0f);
+        if (in.pressed[KEY_KP6]) camera_set_view(&sc->cam, 90.0f, 6.0f);
+        if (in.pressed[KEY_KP7]) camera_set_view(&sc->cam, -135.0f, 14.0f);
+        if (in.pressed[KEY_KP9]) camera_set_view(&sc->cam, 135.0f, 14.0f);
+        if (in.pressed[KEY_KP1]) camera_set_view(&sc->cam, -45.0f, 14.0f);
+        if (in.pressed[KEY_KP3]) camera_set_view(&sc->cam, 45.0f, 14.0f);
+        if (in.pressed[KEY_KP0]) camera_set_view(&sc->cam, 0.0f, 80.0f);
+        if (in.pressed[KEY_KP_PERIOD]) camera_set_view(&sc->cam, 0.0f, -50.0f);
+        if (in.down[KEY_KP_PLUS])  camera_zoom(&sc->cam, 1.0f - 1.2f * dtf);
+        if (in.down[KEY_KP_MINUS]) camera_zoom(&sc->cam, 1.0f + 1.2f * dtf);
+
         /* flight controls: keys ramp smoothly, a joystick (if present) adds to them */
         tgt = (in.down[KEY_DOWN] ? 1.0f : 0.0f) - (in.down[KEY_UP] ? 1.0f : 0.0f);
         kp = approach(kp, tgt, tgt != 0.0f ? 3.0f : 6.0f, dtf);
@@ -818,9 +832,9 @@ int main(int argc, char *argv[])
                 aircraft_step(&sc->ac, &ctl, dt);
                 ctl.gear_toggle = 0;               /* consumed */
                 ctl.ab_request = 0;
-                camera_update(&sc->cam, &sc->ac, dt);
                 if (app.tod_auto) app.hour += dt * 0.5f;
             }
+            camera_update(&sc->cam, &sc->ac, dt);   /* also while paused: inspect the model */
             if (in.down[KEY_RBRACKET]) app.hour += dt * 2.0f;
             if (in.down[KEY_LBRACKET]) app.hour -= dt * 2.0f;
             if (app.hour >= 24.0f) app.hour -= 24.0f;

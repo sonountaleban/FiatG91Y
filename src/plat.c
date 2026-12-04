@@ -90,6 +90,19 @@ static int key_from_scancode(int sc)
     case SDL_SCANCODE_F6:           return KEY_F6;
     case SDL_SCANCODE_LEFTBRACKET:  return KEY_LBRACKET;
     case SDL_SCANCODE_RIGHTBRACKET: return KEY_RBRACKET;
+    case SDL_SCANCODE_KP_0:         return KEY_KP0;
+    case SDL_SCANCODE_KP_1:         return KEY_KP1;
+    case SDL_SCANCODE_KP_2:         return KEY_KP2;
+    case SDL_SCANCODE_KP_3:         return KEY_KP3;
+    case SDL_SCANCODE_KP_4:         return KEY_KP4;
+    case SDL_SCANCODE_KP_5:         return KEY_KP5;
+    case SDL_SCANCODE_KP_6:         return KEY_KP6;
+    case SDL_SCANCODE_KP_7:         return KEY_KP7;
+    case SDL_SCANCODE_KP_8:         return KEY_KP8;
+    case SDL_SCANCODE_KP_9:         return KEY_KP9;
+    case SDL_SCANCODE_KP_PERIOD:    return KEY_KP_PERIOD;
+    case SDL_SCANCODE_KP_PLUS:      return KEY_KP_PLUS;
+    case SDL_SCANCODE_KP_MINUS:     return KEY_KP_MINUS;
     default:                        return -1;
     }
 }

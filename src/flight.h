@@ -61,6 +61,7 @@ typedef struct Aircraft {
     int   afterburner;             /* afterburner commanded on */
     float ab_level;                /* 0..1 actual afterburner light-up, for thrust and flames */
     float mach, rho;               /* air data for the HUD */
+    float thrust_pct;              /* actual thrust, % of max dry (about 150 with full afterburner) */
     int   gear_down;
     int   on_ground;
     int   crashed;
