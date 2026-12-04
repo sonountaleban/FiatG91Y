@@ -8,7 +8,10 @@ const AircraftDef DEF_G91Y = {
     "FIAT G.91Y",
     "aircraft/g91y.obj",
     "aircraft/g91y_gear.obj",
-    6500.0f,        /* mass kg */
+    4000.0f,        /* empty 3,900 kg + pilot and equipment */
+    1900.0f,        /* usable internal fuel kg (estimate - no published figure found) */
+    3.51e-5f,       /* dry SFC: 1.24 lb/lbf/h (J85-21 class) in kg/N/s */
+    6.03e-5f,       /* afterburner SFC: 2.13 lb/lbf/h */
     18.1f,          /* wing area m^2 */
     24240.0f,       /* dry thrust N: 2 x J85-GE-13A 12.12 kN */
     36300.0f,       /* afterburner thrust N: 2 x 18.15 kN */
@@ -37,6 +40,6 @@ const AircraftDef DEF_G91Y = {
         { 0.00f, -0.45f,  5.20f },     /* aft belly (tail strike) */
         { 0.00f, -0.70f, -2.50f },     /* forward belly */
         { 0.00f, -0.65f,  1.50f },     /* mid belly */
-        { 0.00f,  2.90f,  6.10f },     /* fin top */
+        { 0.00f,  3.00f,  6.10f },     /* fin top */
         { 0.00f,  0.40f,  0.00f } }    /* canopy area (unused slot padding) */
 };

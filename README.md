@@ -32,7 +32,7 @@ hitting terrain crashes the aircraft; R restarts.
 | Up / Down | stick forward (nose down) / back (nose up) |
 | Left / Right | roll |
 | A / D | rudder (nosewheel steering on the ground) |
-| W / S | throttle up / down; at 100 % press W again = afterburner (lowering the throttle cuts it). The HUD shows thrust in % of max dry, up to ~150 % |
+| W / S | throttle up / down. W stops at 100 %; release and press W again to go on into the afterburner range, held it keeps increasing, release to hold e.g. 110 %. The HUD shows thrust in % of max dry, up to ~150 % |
 | B | wheel brakes (hold) |
 | G | landing gear + flaps (retracts only above 4 m) |
 | C | chase / cockpit camera |
@@ -45,7 +45,7 @@ hitting terrain crashes the aircraft; R restarts.
 | F2 / F3 / F4 / F5 / F6 | wireframe / fog / lighting / vsync / auto time of day |
 | [ and ] | change the hour |
 
-Joystick (optional): axis 0 roll, axis 1 pitch; buttons 0 brake, 1 gear, 2 camera, 3 afterburner. Mapping constants are at the
+Joystick (optional): axis 0 roll, axis 1 pitch; buttons 0 brake, 1 gear, 2 camera, 3 afterburner (jumps between 100 % and full). Mapping constants are at the
 top of the scene section in `main.c`.
 
 ## Flight model notes
@@ -56,7 +56,7 @@ angle of attack is back well below the stall, so it no longer flickers on and of
 Flaps come with the gear.
 
 Engines: 2 x J85-GE-13A, 12.12 kN dry and 18.15 kN with afterburner each (`aircraft_defs.c`). The engines spool with
-a lag (about 3 s idle to full), the afterburner lights in ~0.7 s and needs full power. Thrust follows air density
+a lag (about 3 s idle to full); the afterburner range (throttle 100..150 %) lights in ~0.7 s and needs full power. Thrust follows air density
 (`atmos.c`: lapse rate from the ground temperature of the day, hydrostatic pressure, moist-air density, speed of sound
 for Mach and wave drag from Mach 0.8). The defaults are a dry desert day: 35 C, 10 % humidity, 1013 hPa (ISA+20 K),
 so the aircraft is noticeably less powerful than on a standard day. Change it with `atmos_set()`. All numbers are in `src/aircraft_defs.c`.
@@ -68,9 +68,17 @@ world (ground height, solid objects), `flight.*` flight model + ground handling 
 `aircraft_defs.c` aircraft data, `camera.*` chase/cockpit cameras, `font.*` bitmap text, `main.c` loop, sky, HUD.
 Conventions: +Y up, nose points to -Z, metres, body axes x right / y up / z back.
 
+## Fuel
+Empty mass 4,000 kg (3,900 + pilot) plus 1,900 kg of internal fuel (an estimate: no published figure was found, edit
+`fuel_cap` in `aircraft_defs.c`). Fuel flow follows thrust using J85-class specific consumption (1.24 lb/lbf/h dry,
+2.13 with afterburner), with a higher idle flow, and falls with altitude along with the thrust. About 2,700 kg/h at
+100 %, 7,900 kg/h in full afterburner. The aircraft gets lighter as fuel burns; at zero fuel both engines flame out.
+The HUD shows fuel, flow and minutes left (amber under 25 %, red under 10 %). R refuels. The tanks have no
+influence on the centre of gravity yet.
+
 ## Models (Wavefront OBJ, editable in Blender)
 Everything except terrain lives in `data/` as OBJ + MTL files: `data/aircraft/g91y.obj` (airframe, 954 triangles),
-`g91y_gear.obj` (drawn only with the gear down) and `g91y.mtl` (flat colours from `Kd`). The airframe has twin nozzles and four empty underwing pylons; stores come later. The loader fan-triangulates
+`g91y_gear.obj` (drawn only with the gear down) and `g91y.mtl` (flat colours from `Kd`). The airframe has the single round nose-chin air intake, twin nozzles and four empty underwing pylons; stores come later. The loader fan-triangulates
 polygons, accepts `v`, `v/vt`, `v//vn`, `v/vt/vn` and negative indices, keeps UVs for later texturing and recomputes
 face normals (flat shading), so faces must be counter-clockwise seen from outside.
 Blender export: Forward = -Z, Up = Y (defaults), scale 1.0 (metres), Write Materials on. Origin = centre of gravity,

@@ -10,11 +10,11 @@ Axes: +Y up, nose toward -Z, metres. Length ~11.65 m, span 9.0 m, height 4.4 m
 import math, sys, os
 
 MATS = {            # name: Kd
-    'camo_top':  (0.36, 0.38, 0.27),   # dark olive upper surfaces
-    'camo_side': (0.55, 0.52, 0.40),   # sand sides
-    'belly':     (0.66, 0.68, 0.70),   # light grey undersides
+    'camo_top':  (0.33, 0.33, 0.23),   # dark olive-brown upper surfaces
+    'camo_side': (0.47, 0.49, 0.45),   # grey-green sides
+    'belly':     (0.58, 0.60, 0.62),   # light grey undersides
     'glass':     (0.18, 0.30, 0.38),
-    'dark':      (0.08, 0.08, 0.09),   # intakes, exhaust
+    'dark':      (0.05, 0.05, 0.06),   # intake mouth, exhaust, black nose cone
     'metal':     (0.45, 0.45, 0.47),
     'tyre':      (0.06, 0.06, 0.06),
     'marking':   (0.75, 0.15, 0.12),
@@ -92,6 +92,8 @@ def ellipse_ring(z, cy, hw, ht, hb, n, cx=0.0, power=2.0):
     return pts
 
 def camo_split(fc, c):
+    if fc[2] < -4.35:
+        return 'dark'                    # black nose cone
     d = fc[1] - c[1]
     if d > 0.18: return 'camo_top'
     if d < -0.22: return 'belly'
@@ -144,12 +146,16 @@ def build_airframe():
         rings.append(ring)
     loft(o, rings, uniform('glass'), cap0='glass', cap1='camo_top')
 
-    # --- intakes (wing roots, both sides)
-    for sgn in (-1, 1):
-        rr = []
-        for z, hw, hh, x in ((-2.75, 0.20, 0.26, 0.74), (-2.45, 0.22, 0.30, 0.80), (-1.70, 0.20, 0.30, 0.80), (-0.90, 0.10, 0.20, 0.72)):
-            rr.append(ellipse_ring(z, 0.06, hw, hh, hh, 12, cx=sgn*x))
-        loft(o, rr, uniform('camo_side'), cap0='dark', cap1=None)
+    # --- single large circular air intake under the nose (feeds both engines through a duct)
+    sc = [(-4.50, -0.45, 0.33, 0.33), (-4.00, -0.47, 0.36, 0.34), (-3.20, -0.50, 0.34, 0.30),
+          (-2.40, -0.55, 0.28, 0.22), (-1.60, -0.60, 0.20, 0.12)]
+    rr = [ellipse_ring(z, cy, hw, hh, hh, 14) for z, cy, hw, hh in sc]
+    loft(o, rr, uniform('camo_side'), cap0='dark', cap1='camo_side')
+
+    # --- dorsal spine from the canopy to the fin
+    sp = [(-0.40, 0.66, 0.25, 0.10), (1.20, 0.65, 0.22, 0.10), (3.30, 0.60, 0.15, 0.08)]
+    rr = [ellipse_ring(z, cy, hw, hh, hh, 10) for z, cy, hw, hh in sp]
+    loft(o, rr, uniform('camo_top'), cap0='camo_top', cap1='camo_top')
 
     # --- wings (per side): root, kink, tip; section = LE, upper, TE, lower
     def wing_section(x, y, zle, chord, thick):
@@ -185,9 +191,9 @@ def build_airframe():
     # --- fin: sections are (x thickness) rings in the xz plane, stacked in y
     def fin_section(y, zle, chord, thick):
         return [(0, y, zle), (thick, y, zle + chord*0.4), (0, y, zle + chord), (-thick, y, zle + chord*0.4)]
-    fin = [fin_section(0.35, 3.30, 2.70, 0.09),
-           fin_section(1.60, 4.10, 2.00, 0.065),
-           fin_section(2.90, 5.10, 1.00, 0.04)]
+    fin = [fin_section(0.35, 2.60, 3.50, 0.09),
+           fin_section(1.60, 3.90, 2.10, 0.065),
+           fin_section(3.00, 5.10, 1.00, 0.04)]
     loft(o, fin, uniform('camo_top'), cap1='camo_top')
     # rudder trim stripe near the top (marking) as a thin slab
     # (kept separate so it can be recoloured / replaced by a texture later)

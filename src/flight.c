@@ -57,6 +57,10 @@ void aircraft_init(Aircraft *a, const AircraftDef *def, Vec3 pos, float heading)
     a->pos = v3(pos.x, world_ground_height(pos.x, pos.z) - lowest, pos.z);
     a->vel = v3(0.0f, 0.0f, 0.0f);
     a->throttle = 0.0f;
+    a->thr_gate = 0;
+    a->fuel = def->fuel_cap;
+    a->fuel_flow = 0.0f;
+    a->flameout = 0;
     a->engine = 0.0f;
     a->afterburner = 0;
     a->ab_level = 0.0f;
@@ -198,36 +202,70 @@ static void resolve_ground(Aircraft *a, const Controls *c, float dt, float lift_
 /* engine: spool lag, afterburner light-up, density and ram effects     */
 
 #define IDLE_FRAC   0.05f      /* idle thrust, fraction of max dry */
+#define IDLE_FLOW   0.10f      /* idle fuel flow, fraction of max dry flow (engines burn more at idle) */
+
+float aircraft_mass(const Aircraft *a)
+{
+    return a->def->mass + a->fuel;
+}
 
 static float engine_thrust(Aircraft *a, const AircraftDef *d, const AirData *air, float dt)
 {
-    float target, rate, ab_target, ram, t, t_dry;
+    float target, rate, ab_target, ram, lapse, thr_max, t_dry, t_ab, sfc_ab_inc, flow, idle;
 
-    /* spool: slow to accelerate, quicker to decelerate */
-    target = a->throttle;
+    thr_max = d->thrust_ab > 0.0f ? d->thrust_ab / d->thrust : 1.0f;
+
+    /* spool: slow to accelerate, quicker to decelerate; no fuel, no power */
+    if (a->fuel <= 0.0f) {
+        a->flameout = 1;
+        a->fuel = 0.0f;
+    }
+    target = a->flameout ? 0.0f : (a->throttle < 1.0f ? a->throttle : 1.0f);
     rate = target > a->engine ? 0.30f : 0.60f;
+    if (a->flameout) rate = 0.25f;                   /* windmilling down */
     if (m_fabs(target - a->engine) < rate * dt)
         a->engine = target;
     else
         a->engine += (target > a->engine ? rate : -rate) * dt;
 
-    /* afterburner lights in about 0.7 s and cuts out in about 0.3 s; it needs the
-     * engines near full power */
-    ab_target = (a->afterburner && a->engine > 0.95f) ? 1.0f : 0.0f;
+    /* afterburner: throttle 1.0..1.5 is the 0..100 % afterburner range; it lights in
+     * about 0.7 s, cuts out in 0.3 s and needs the engines at full power */
+    ab_target = 0.0f;
+    if (a->throttle > 1.0f && a->engine > 0.95f && !a->flameout && thr_max > 1.0f)
+        ab_target = m_clampf((a->throttle - 1.0f) / (thr_max - 1.0f), 0.0f, 1.0f);
     if (ab_target > a->ab_level)
-        a->ab_level = m_clampf(a->ab_level + dt / 0.7f, 0.0f, 1.0f);
+        a->ab_level = m_clampf(a->ab_level + dt / 0.7f, 0.0f, ab_target);
     else
-        a->ab_level = m_clampf(a->ab_level - dt / 0.3f, 0.0f, 1.0f);
+        a->ab_level = m_clampf(a->ab_level - dt / 0.3f, ab_target, 1.0f);
 
     /* thrust lapse: proportional to air density (hot desert air costs thrust), plus
      * a ram term that first costs thrust and then gives it back near Mach 1 */
     ram = 1.0f - 0.35f * a->mach + 0.55f * a->mach * a->mach;
     ram = m_clampf(ram, 0.6f, 1.3f);
-    t_dry = d->thrust * (IDLE_FRAC + (1.0f - IDLE_FRAC) * a->engine);
-    a->thrust_pct = 100.0f * (IDLE_FRAC + (1.0f - IDLE_FRAC) * a->engine
-                              + (d->thrust_ab / d->thrust - 1.0f) * a->ab_level);
-    t = t_dry + (d->thrust_ab - d->thrust) * a->ab_level;
-    return t * m_pow(air->sigma, 0.85f) * ram;
+    lapse = m_pow(air->sigma, 0.85f) * ram;
+    idle = a->flameout ? 0.0f : IDLE_FRAC;            /* a dead engine has no idle thrust */
+    t_dry = d->thrust * (idle + (1.0f - idle) * a->engine) * lapse;
+    t_ab = (d->thrust_ab - d->thrust) * a->ab_level * lapse;
+    a->thrust_pct = 100.0f * (idle + (1.0f - idle) * a->engine
+                              + (thr_max - 1.0f) * a->ab_level);
+
+    /* fuel: flow follows thrust; the afterburner part is thirstier. SFC figures are
+     * for a full-afterburner thrust, so derive the SFC of the extra thrust from them. */
+    if (d->thrust_ab > d->thrust)
+        sfc_ab_inc = (d->sfc_ab * d->thrust_ab - d->sfc_dry * d->thrust) / (d->thrust_ab - d->thrust);
+    else
+        sfc_ab_inc = d->sfc_dry;
+    flow = d->sfc_dry * t_dry + sfc_ab_inc * t_ab;
+    if (!a->flameout && a->engine > 0.0f) {
+        float idle_flow = IDLE_FLOW * d->sfc_dry * d->thrust * air->sigma;
+        if (flow < idle_flow) flow = idle_flow;
+    } else if (a->flameout) {
+        flow = 0.0f;
+    }
+    a->fuel_flow = flow;
+    a->fuel -= flow * dt;
+    if (a->fuel < 0.0f) a->fuel = 0.0f;
+    return t_dry + t_ab;
 }
 
 /* ------------------------------------------------------------------ */
@@ -241,6 +279,7 @@ void aircraft_step(Aircraft *a, const Controls *c, float dt)
     float qrate, prate, rrate, qlim, aabs, wgt, lift_mag, ag, sb, cd0, cosg;
     Vec3 vhat, ldir, lift, drag, side, force;
     AirData air;
+    float thr_max, mass;
     int i;
     (void)i;
 
@@ -251,17 +290,27 @@ void aircraft_step(Aircraft *a, const Controls *c, float dt)
         if (a->gear_down) { if (a->agl > 4.0f) a->gear_down = 0; }
         else a->gear_down = 1;
     }
-    if (c->throttle_set >= 0.0f)
+    /* throttle: 0..100 % dry, then the afterburner range up to ~150 %. Holding the key
+     * stops at the 100 % detent; release and press it again to go on into the
+     * afterburner range (it then increases continuously, so 110 % etc. can be set) */
+    thr_max = d->thrust_ab > 0.0f ? d->thrust_ab / d->thrust : 1.0f;
+    if (c->throttle_set >= 0.0f) {
         a->throttle = c->throttle_set;
-    else
-        a->throttle += c->throttle_rate * dt;
-    a->throttle = m_clampf(a->throttle, 0.0f, 1.0f);
-    /* afterburner: press the key again with the throttle at 100 %; cutting the
-     * throttle below max (or no afterburner on this type) switches it off */
-    if (c->ab_request && a->throttle >= 0.999f && d->thrust_ab > 0.0f)
-        a->afterburner = !a->afterburner;
-    if (a->throttle < 0.98f || d->thrust_ab <= 0.0f)
-        a->afterburner = 0;
+    } else {
+        float step = c->throttle_rate * dt, nt;
+        if (c->throttle_rate <= 0.0f)
+            a->thr_gate = 0;
+        if (c->ab_request && a->throttle >= 0.999f)
+            a->thr_gate = 1;
+        nt = a->throttle + step;
+        if (step > 0.0f && !a->thr_gate && a->throttle <= 1.0f && nt > 1.0f)
+            nt = 1.0f;
+        a->throttle = nt;
+    }
+    if (c->ab_toggle && thr_max > 1.0f)
+        a->throttle = a->throttle > 1.001f ? 1.0f : thr_max;
+    a->throttle = m_clampf(a->throttle, 0.0f, thr_max);
+    a->afterburner = a->throttle > 1.001f;
 
     /* air data */
     speed = v3_len(a->vel);
@@ -315,12 +364,13 @@ void aircraft_step(Aircraft *a, const Controls *c, float dt)
     side = v3_scale(a->right, -qdyn * d->wing_area * m_clampf(0.8f * beta, -0.5f, 0.5f));
     force = v3_add(v3_add(lift, drag), side);
     force = v3_add(force, v3_scale(a->fwd, thrust));
-    force.y -= d->mass * GRAVITY;
+    mass = aircraft_mass(a);
+    force.y -= mass * GRAVITY;
 
-    wgt = d->mass * GRAVITY;
+    wgt = mass * GRAVITY;
     lift_mag = v3_len(lift);
     a->g_load = v3_dot(lift, a->up) / wgt;
-    a->vel = v3_add(a->vel, v3_scale(force, dt / d->mass));
+    a->vel = v3_add(a->vel, v3_scale(force, dt / mass));
 
     /* attitude: the stick commands angle of attack (g-limited), 1 g is trimmed */
     eff = m_smooth(25.0f, 100.0f, speed);

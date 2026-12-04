@@ -447,7 +447,7 @@ static void draw_hud(const App *app, const Scene *sc, const Report *rep,
               "SPACE PAUSE  F1 REPORT  F2 WIRE  F3 FOG  F4 LIGHT  F5 VSYNC  F6 TIME  [ ] HOUR");
     y -= lsm;
     font_text(6.0f, y, sm, 0.9f, 0.9f, 0.9f,
-              "ARROWS PITCH/ROLL  A/D RUDDER  W/S THR (W AGAIN=AB)  B BRAKE  G GEAR  C CAMERA  R RESTART");
+              "ARROWS PITCH/ROLL  A/D RUDDER  W/S THR (W AGAIN >100%=AB)  B BRAKE  G GEAR  C CAMERA  R RESTART");
     y -= lsm;
     font_text(6.0f, y, sm, 0.9f, 0.9f, 0.9f,
               "KEYPAD VIEWS: 1-9 AROUND  5 DEFAULT  0 TOP  . BELOW  + - ZOOM");
@@ -464,6 +464,23 @@ static void draw_hud(const App *app, const Scene *sc, const Report *rep,
     SDL_snprintf(buf, sizeof(buf), "SPD %d KMH  M %.2f  ALT %d M  AGL %d M  VS %.1f M/S",
                  (int)(a->speed * 3.6f), a->mach, (int)a->pos.y, (int)a->agl, a->vsi);
     font_text(6.0f, y, bg, 0.7f, 1.0f, 0.7f, buf);
+    y -= lbg;
+    {
+        float fcap = a->def->fuel_cap > 1.0f ? a->def->fuel_cap : 1.0f;
+        float pct = 100.0f * a->fuel / fcap;
+        if (a->flameout)
+            SDL_snprintf(buf, sizeof(buf), "FUEL 0 KG  FLAMEOUT");
+        else
+            SDL_snprintf(buf, sizeof(buf), "FUEL %d KG (%d%%)  FLOW %d KG/H  %d MIN",
+                         (int)(a->fuel + 0.5f), (int)(pct + 0.5f), (int)(a->fuel_flow * 3600.0f + 0.5f),
+                         a->fuel_flow > 0.001f ? (int)(a->fuel / a->fuel_flow / 60.0f) : 999);
+        if (a->flameout || pct < 10.0f)
+            font_text(6.0f, y, bg, 1.0f, 0.3f, 0.2f, buf);
+        else if (pct < 25.0f)
+            font_text(6.0f, y, bg, 1.0f, 0.8f, 0.2f, buf);
+        else
+            font_text(6.0f, y, bg, 0.7f, 1.0f, 0.7f, buf);
+    }
 
     if (sc->cam.mode == CAM_COCKPIT)
         text_center(w, (float)h * 0.5f - 4.0f * bg, bg, 0.8f, 1.0f, 0.8f, "+");
@@ -820,9 +837,11 @@ int main(int argc, char *argv[])
         }
         if (in.pressed[KEY_G] || in.joy_pressed[JOY_BTN_GEAR])
             ctl.gear_toggle = 1;
-        /* W again at 100 % throttle lights the afterburner (the sim ignores it otherwise) */
-        if (in.pressed[KEY_W] || in.joy_pressed[JOY_BTN_AFTERBURN])
+        /* W stops at 100 %; press it again to go on into the afterburner range (up to ~150 %) */
+        if (in.pressed[KEY_W])
             ctl.ab_request = 1;
+        if (in.joy_pressed[JOY_BTN_AFTERBURN])
+            ctl.ab_toggle = 1;
 
         accum += frame_ms;
         while (accum >= SIM_DT_MS) {
@@ -832,6 +851,7 @@ int main(int argc, char *argv[])
                 aircraft_step(&sc->ac, &ctl, dt);
                 ctl.gear_toggle = 0;               /* consumed */
                 ctl.ab_request = 0;
+                ctl.ab_toggle = 0;
                 if (app.tod_auto) app.hour += dt * 0.5f;
             }
             camera_update(&sc->cam, &sc->ac, dt);   /* also while paused: inspect the model */

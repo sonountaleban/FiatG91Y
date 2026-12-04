@@ -17,7 +17,10 @@ typedef struct AircraftDef {
     const char *model_file;        /* OBJ under data/ (required), e.g. "aircraft/g91y.obj" (nose -Z, +Y up, metres) */
     const char *gear_file;         /* OBJ drawn only while the gear is down, or NULL */
     /* mass / aerodynamics */
-    float mass;                    /* kg, loaded */
+    float mass;                    /* kg, empty weight incl. pilot (fuel is added on top) */
+    float fuel_cap;                /* kg of usable internal fuel */
+    float sfc_dry;                 /* fuel kg per N of thrust per second, dry */
+    float sfc_ab;                  /* the same averaged over a full-afterburner thrust */
     float wing_area;               /* m^2 */
     float thrust;                  /* N, all engines, dry (max, no afterburner), static sea level ISA */
     float thrust_ab;               /* N, all engines with afterburner, 0 = no afterburner */
@@ -47,7 +50,8 @@ typedef struct Controls {
     float yaw;                     /* +1 = nose right */
     float throttle_rate;           /* change per second, -1..1 */
     float throttle_set;            /* absolute 0..1, or < 0 for "not used" */
-    int   ab_request;              /* edge: afterburner key pressed (works only at 100% throttle) */
+    int   ab_request;              /* edge: throttle key pressed again; past 100 % needs a fresh press */
+    int   ab_toggle;               /* edge: jump between 100 % and full afterburner (joystick button) */
     float brake;                   /* 0..1 */
     int   gear_toggle;             /* edge: 1 on the frame it was pressed */
 } Controls;
@@ -56,7 +60,11 @@ typedef struct Aircraft {
     const AircraftDef *def;
     Vec3 pos, vel;
     Vec3 fwd, up, right;           /* orthonormal basis, fwd = up x right */
-    float throttle;                /* commanded 0..1 (1 = max dry) */
+    float throttle;                /* commanded thrust: 0..1 dry, 1..1.5 = afterburner range (1.1 = 110 %) */
+    int   thr_gate;                /* 1 while the throttle may continue past 100 % */
+    float fuel;                    /* kg left */
+    float fuel_flow;               /* kg/s, both engines */
+    int   flameout;                /* out of fuel: engines dead */
     float engine;                  /* spooled engine speed 0..1, follows throttle with a lag */
     int   afterburner;             /* afterburner commanded on */
     float ab_level;                /* 0..1 actual afterburner light-up, for thrust and flames */
@@ -72,6 +80,7 @@ typedef struct Aircraft {
     int   stall_lock;              /* wing stalled, stick ignored until it recovers */
 } Aircraft;
 
+float aircraft_mass(const Aircraft *a);        /* empty mass + fuel */
 void aircraft_init(Aircraft *a, const AircraftDef *def, Vec3 pos, float heading);
 void aircraft_step(Aircraft *a, const Controls *c, float dt);
 /* Column-major 4x4 model matrix (right, up, -fwd, pos) for glMultMatrixf. */
