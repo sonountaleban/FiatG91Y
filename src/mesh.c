@@ -44,6 +44,11 @@ static int mesh_grow(Mesh *m)
 
 void mesh_tri(Mesh *m, Vec3 a, Vec3 b, Vec3 c, const unsigned char rgb[3])
 {
+    mesh_tri_uv(m, a, b, c, NULL, rgb);
+}
+
+void mesh_tri_uv(Mesh *m, Vec3 a, Vec3 b, Vec3 c, const float *uv, const unsigned char rgb[3])
+{
     Vec3 n;
     float *p, *nn, *u;
     unsigned char *k;
@@ -72,7 +77,7 @@ void mesh_tri(Mesh *m, Vec3 a, Vec3 b, Vec3 c, const unsigned char rgb[3])
         k[i * 4 + 3] = 255;
     }
     for (i = 0; i < 6; i++)
-        u[i] = 0.0f;
+        u[i] = uv ? uv[i] : 0.0f;
     m->ntri++;
 }
 

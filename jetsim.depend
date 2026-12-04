@@ -477,17 +477,17 @@
 	"world.h"
 	"models.h"
 
-1796247603 source:/mnt/myoldhd/home/peppe/Documents/Programmi_C/FiatG91Y/src/aircraft_defs.c
+1796419168 source:/mnt/myoldhd/home/peppe/Documents/Programmi_C/FiatG91Y/src/aircraft_defs.c
 	"flight.h"
 	"models.h"
 
-1796247739 /mnt/myoldhd/home/peppe/Documents/Programmi_C/FiatG91Y/src/flight.h
+1796419168 /mnt/myoldhd/home/peppe/Documents/Programmi_C/FiatG91Y/src/flight.h
 	"vmath.h"
 	"mesh.h"
 
 1796170974 /mnt/myoldhd/home/peppe/Documents/Programmi_C/FiatG91Y/src/vmath.h
 
-1796247606 /mnt/myoldhd/home/peppe/Documents/Programmi_C/FiatG91Y/src/mesh.h
+1796419168 /mnt/myoldhd/home/peppe/Documents/Programmi_C/FiatG91Y/src/mesh.h
 	"vmath.h"
 
 1796247635 /mnt/myoldhd/home/peppe/Documents/Programmi_C/FiatG91Y/src/models.h
@@ -521,7 +521,7 @@
 
 1796167329 /mnt/myoldhd/home/peppe/Documents/Programmi_C/FiatG91Y/src/font.h
 
-1796335787 source:/mnt/myoldhd/home/peppe/Documents/Programmi_C/FiatG91Y/src/main.c
+1796419168 source:/mnt/myoldhd/home/peppe/Documents/Programmi_C/FiatG91Y/src/main.c
 	<stdio.h>
 	<string.h>
 	<stdlib.h>
@@ -530,13 +530,15 @@
 	"vmath.h"
 	"mesh.h"
 	"font.h"
+	"assets.h"
+	"objload.h"
 	"models.h"
 	"flight.h"
 	"camera.h"
 
 1796170989 /mnt/myoldhd/home/peppe/Documents/Programmi_C/FiatG91Y/src/plat.h
 
-1796247606 source:/mnt/myoldhd/home/peppe/Documents/Programmi_C/FiatG91Y/src/mesh.c
+1796419168 source:/mnt/myoldhd/home/peppe/Documents/Programmi_C/FiatG91Y/src/mesh.c
 	"glh.h"
 	"mesh.h"
 
@@ -554,4 +556,21 @@
 1796170978 source:/mnt/myoldhd/home/peppe/Documents/Programmi_C/FiatG91Y/src/world.c
 	"world.h"
 	"models.h"
+
+1796419168 source:/mnt/myoldhd/home/peppe/Documents/Programmi_C/FiatG91Y/src/assets.c
+	"glh.h"
+	"assets.h"
+
+1796419168 /mnt/myoldhd/home/peppe/Documents/Programmi_C/FiatG91Y/src/assets.h
+	<stddef.h>
+
+1796419168 /mnt/myoldhd/home/peppe/Documents/Programmi_C/FiatG91Y/src/objload.h
+	"mesh.h"
+
+1796419168 source:/mnt/myoldhd/home/peppe/Documents/Programmi_C/FiatG91Y/src/objload.c
+	<stdlib.h>
+	<string.h>
+	"glh.h"
+	"assets.h"
+	"objload.h"
 

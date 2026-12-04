@@ -7,6 +7,8 @@
 const AircraftDef DEF_G91Y = {
     "FIAT G.91Y",
     model_build_g91y,
+    "aircraft/g91y.obj",
+    "aircraft/g91y_gear.obj",
     6500.0f,        /* mass kg */
     18.1f,          /* wing area m^2 */
     24200.0f,       /* thrust N (2 x J85) */

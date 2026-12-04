@@ -9,7 +9,7 @@ CFLAGS += -O2
 endif
 LIBS    = $(shell sdl2-config --libs) -lGL -lm
 SRC     = src/main.c src/plat.c src/vmath.c src/mesh.c src/font.c src/models.c \
-          src/world.c src/flight.c src/aircraft_defs.c src/camera.c
+          src/assets.c src/objload.c src/world.c src/flight.c src/aircraft_defs.c src/camera.c
 OBJ     = $(SRC:.c=.o)
 
 jetsim: $(OBJ)

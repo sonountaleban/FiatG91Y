@@ -9,6 +9,8 @@
 #include "vmath.h"
 #include "mesh.h"
 #include "font.h"
+#include "assets.h"
+#include "objload.h"
 #include "models.h"
 #include "flight.h"
 #include "camera.h"
@@ -329,6 +331,7 @@ typedef struct Scene {
     Aircraft ac;
     Camera cam;
     Mesh ac_mesh;
+    Mesh ac_gear;
     Mesh runway;
     Terrain terrain;
 } Scene;
@@ -510,8 +513,12 @@ static void render(const App *app, const Sky *sky, Scene *sc, const Report *rep,
         glPushMatrix();
         glMultMatrixf(mdl);
         mesh_draw(&sc->ac_mesh);
-        glPopMatrix();
         tris += sc->ac_mesh.ntri;
+        if (sc->ac.gear_down) {
+            mesh_draw(&sc->ac_gear);
+            tris += sc->ac_gear.ntri;
+        }
+        glPopMatrix();
     }
 
     glDisable(GL_LIGHTING);
@@ -520,6 +527,24 @@ static void render(const App *app, const Sky *sky, Scene *sc, const Report *rep,
 }
 
 /* ------------------------------------------------------------------ */
+
+/* ------------------------------------------------------------------ */
+/* model loading                                                       */
+
+/* Loads the airframe (and gear) OBJ of an aircraft; falls back to the built-in
+ * low-poly model when the data folder cannot be found. */
+static void load_aircraft_meshes(const AircraftDef *d, Mesh *body, Mesh *gear)
+{
+    mesh_init(body);
+    mesh_init(gear);
+    if (!d->model_file || !obj_load(d->model_file, 1.0f, body, NULL)) {
+        SDL_Log("Using the built-in low-poly %s model", d->name);
+        mesh_free(body);
+        d->build(body);
+    }
+    if (d->gear_file && !obj_load(d->gear_file, 1.0f, gear, NULL))
+        SDL_Log("No gear model for %s (gear will be invisible)", d->name);
+}
 
 /* ------------------------------------------------------------------ */
 /* command line                                                        */
@@ -532,6 +557,7 @@ typedef struct Options {
     int fullscreen;
     int fps_cap;          /* 0 = unlimited */
     int vsync;
+    const char *data_dir; /* NULL = search the default places */
 } Options;
 
 static void print_usage(const char *prog)
@@ -540,12 +566,14 @@ static void print_usage(const char *prog)
            "Usage: %s [options]\n\n"
            "  -r, --res WxH      window / screen size, e.g. 800x600 (default %dx%d)\n"
            "      --width N      window width\n"
-           "      --height N     window height\n"
+           "      --height N     window height\n",
+           prog, DEFAULT_W, DEFAULT_H);
+    printf(
            "  -f, --fullscreen   full screen (switches the video mode to the given size)\n"
            "      --fps N        frame rate cap, 0 = unlimited (default 60)\n"
            "      --novsync      do not ask the driver for vsync\n"
-           "  -?, --help         show this help\n",
-           prog, DEFAULT_W, DEFAULT_H);
+           "      --data DIR     data folder (models, maps); default: data/, ../data/, next to the exe\n"
+           "  -?, --help         show this help\n");
 }
 
 /* returns 1 = run, 0 = exit normally (help), -1 = exit with an error */
@@ -573,6 +601,8 @@ static int parse_args(int argc, char *argv[], Options *o)
             o->width = atoi(argv[++i]);
         } else if (!strcmp(argv[i], "--height") && i + 1 < argc) {
             o->height = atoi(argv[++i]);
+        } else if (!strcmp(argv[i], "--data") && i + 1 < argc) {
+            o->data_dir = argv[++i];
         } else if (!strcmp(argv[i], "--fps") && i + 1 < argc) {
             o->fps_cap = atoi(argv[++i]);
         } else {
@@ -625,6 +655,7 @@ int main(int argc, char *argv[])
     opt.fullscreen = 0;
     opt.fps_cap = 60;
     opt.vsync = 1;
+    opt.data_dir = NULL;
     r = parse_args(argc, argv, &opt);
     if (r <= 0)
         return r < 0 ? 1 : 0;
@@ -647,7 +678,8 @@ int main(int argc, char *argv[])
     target_ms = opt.fps_cap > 0 ? (unsigned long)(1000 / opt.fps_cap) : 0;
 
     font_init();
-    DEF_G91Y.build(&sc->ac_mesh);
+    assets_init(opt.data_dir);
+    load_aircraft_meshes(&DEF_G91Y, &sc->ac_mesh, &sc->ac_gear);
     mesh_init(&sc->runway);
     model_build_runway(&sc->runway);
     terrain_build(&sc->terrain);
@@ -747,6 +779,7 @@ int main(int argc, char *argv[])
     }
 
     mesh_free(&sc->ac_mesh);
+    mesh_free(&sc->ac_gear);
     mesh_free(&sc->runway);
     terrain_free(&sc->terrain);
     font_shutdown();

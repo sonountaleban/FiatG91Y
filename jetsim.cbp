@@ -74,6 +74,10 @@
 		<Unit filename="src/aircraft_defs.c">
 			<Option compilerVar="CC" />
 		</Unit>
+		<Unit filename="src/assets.c">
+			<Option compilerVar="CC" />
+		</Unit>
+		<Unit filename="src/assets.h" />
 		<Unit filename="src/camera.c">
 			<Option compilerVar="CC" />
 		</Unit>
@@ -98,6 +102,10 @@
 			<Option compilerVar="CC" />
 		</Unit>
 		<Unit filename="src/models.h" />
+		<Unit filename="src/objload.c">
+			<Option compilerVar="CC" />
+		</Unit>
+		<Unit filename="src/objload.h" />
 		<Unit filename="src/plat.c">
 			<Option compilerVar="CC" />
 		</Unit>

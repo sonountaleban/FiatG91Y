@@ -14,7 +14,9 @@
 
 typedef struct AircraftDef {
     const char *name;
-    void (*build)(Mesh *m);        /* low-poly model */
+    void (*build)(Mesh *m);        /* built-in fallback model, used if the OBJ is missing */
+    const char *model_file;        /* OBJ under data/, e.g. "aircraft/g91y.obj" (nose -Z, +Y up, metres) */
+    const char *gear_file;         /* OBJ drawn only while the gear is down, or NULL */
     /* mass / aerodynamics */
     float mass;                    /* kg, loaded */
     float wing_area;               /* m^2 */

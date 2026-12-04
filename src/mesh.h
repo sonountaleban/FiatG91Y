@@ -21,6 +21,8 @@ void mesh_free(Mesh *m);
 
 /* Triangle with counter-clockwise winding seen from outside. */
 void mesh_tri(Mesh *m, Vec3 a, Vec3 b, Vec3 c, const unsigned char rgb[3]);
+/* Same with per-vertex texture coordinates: uv = {ua,va, ub,vb, uc,vc} (NULL = zeros). */
+void mesh_tri_uv(Mesh *m, Vec3 a, Vec3 b, Vec3 c, const float *uv, const unsigned char rgb[3]);
 /* Quad a,b,c,d (CCW) -> triangles (a,b,c) and (a,c,d). */
 void mesh_quad(Mesh *m, Vec3 a, Vec3 b, Vec3 c, Vec3 d, const unsigned char rgb[3]);
 /* Hexahedron. Corners 0..3 = bottom face in the order (-x,-z) (+x,-z) (+x,+z)
