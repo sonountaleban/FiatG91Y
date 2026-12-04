@@ -59,6 +59,8 @@ void aircraft_init(Aircraft *a, const AircraftDef *def, Vec3 pos, float heading)
     a->throttle = 0.0f;
     a->thr_gate = 0;
     a->fuel = def->fuel_cap;
+    a->payload = 0.0f;
+    a->rounds = def->ngun * def->gun_rounds;
     a->fuel_flow = 0.0f;
     a->flameout = 0;
     a->engine = 0.0f;
@@ -206,7 +208,7 @@ static void resolve_ground(Aircraft *a, const Controls *c, float dt, float lift_
 
 float aircraft_mass(const Aircraft *a)
 {
-    return a->def->mass + a->fuel;
+    return a->def->mass + a->fuel + a->payload + (float)a->rounds * a->def->round_mass;
 }
 
 static float engine_thrust(Aircraft *a, const AircraftDef *d, const AirData *air, float dt)

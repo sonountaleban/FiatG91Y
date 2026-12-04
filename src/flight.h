@@ -19,6 +19,11 @@ typedef struct AircraftDef {
     /* mass / aerodynamics */
     float mass;                    /* kg, empty weight incl. pilot (fuel is added on top) */
     float fuel_cap;                /* kg of usable internal fuel */
+    float max_mass;                /* kg, maximum takeoff weight (overload) */
+    float max_payload;             /* kg of external stores under the wings */
+    int   ngun;                    /* fixed cannons */
+    int   gun_rounds;              /* rounds per gun */
+    float round_mass;              /* kg per round (cartridge + link) */
     float sfc_dry;                 /* fuel kg per N of thrust per second, dry */
     float sfc_ab;                  /* the same averaged over a full-afterburner thrust */
     float wing_area;               /* m^2 */
@@ -63,6 +68,8 @@ typedef struct Aircraft {
     float throttle;                /* commanded thrust: 0..1 dry, 1..1.5 = afterburner range (1.1 = 110 %) */
     int   thr_gate;                /* 1 while the throttle may continue past 100 % */
     float fuel;                    /* kg left */
+    float payload;                 /* kg of external stores carried (none until stores exist) */
+    int   rounds;                  /* cannon rounds left, all guns */
     float fuel_flow;               /* kg/s, both engines */
     int   flameout;                /* out of fuel: engines dead */
     float engine;                  /* spooled engine speed 0..1, follows throttle with a lag */

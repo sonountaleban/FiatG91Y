@@ -1,0 +1,77 @@
+diff --git a/README.md b/README.md
+index dff95d2..8f04b82 100644
+--- a/README.md
++++ b/README.md
+@@ -69,7 +69,9 @@ world (ground height, solid objects), `flight.*` flight model + ground handling
+ Conventions: +Y up, nose points to -Z, metres, body axes x right / y up / z back.
+ 
+ ## Fuel
+-Empty mass 4,000 kg (3,900 + pilot) plus 1,900 kg of internal fuel (an estimate: no published figure was found, edit
++Weights (Wikipedia): empty 4,000 kg (3,900 + pilot and his systems), max payload 1,814 kg, max takeoff weight 8,700 kg;
++the 2 x 30 mm DEFA cannons carry 125 rounds each (about 0.43 kg a round, counted in the mass; firing comes with the
++weapons step). Payload under the wings is 0 for now. Plus 1,900 kg of internal fuel (an estimate: no published figure was found, edit
+ `fuel_cap` in `aircraft_defs.c`). Fuel flow follows thrust using J85-class specific consumption (1.24 lb/lbf/h dry,
+ 2.13 with afterburner), with a higher idle flow, and falls with altitude along with the thrust. About 2,700 kg/h at
+ 100 %, 7,900 kg/h in full afterburner. The aircraft gets lighter as fuel burns; at zero fuel both engines flame out.
+diff --git a/src/aircraft_defs.c b/src/aircraft_defs.c
+index 9124211..d8ae948 100644
+--- a/src/aircraft_defs.c
++++ b/src/aircraft_defs.c
+@@ -10,6 +10,10 @@ const AircraftDef DEF_G91Y = {
+     "aircraft/g91y_gear.obj",
+     4000.0f,        /* empty 3,900 kg + pilot and equipment */
+     1900.0f,        /* usable internal fuel kg (estimate - no published figure found) */
++    8700.0f,        /* maximum takeoff weight kg (overload) */
++    1814.0f,        /* maximum external payload kg */
++    2, 125,         /* 2 x 30 mm DEFA cannons, 125 rounds each */
++    0.43f,          /* kg per 30 mm round */
+     3.51e-5f,       /* dry SFC: 1.24 lb/lbf/h (J85-21 class) in kg/N/s */
+     6.03e-5f,       /* afterburner SFC: 2.13 lb/lbf/h */
+     18.1f,          /* wing area m^2 */
+diff --git a/src/flight.c b/src/flight.c
+index a883391..9b87416 100644
+--- a/src/flight.c
++++ b/src/flight.c
+@@ -59,6 +59,8 @@ void aircraft_init(Aircraft *a, const AircraftDef *def, Vec3 pos, float heading)
+     a->throttle = 0.0f;
+     a->thr_gate = 0;
+     a->fuel = def->fuel_cap;
++    a->payload = 0.0f;
++    a->rounds = def->ngun * def->gun_rounds;
+     a->fuel_flow = 0.0f;
+     a->flameout = 0;
+     a->engine = 0.0f;
+@@ -206,7 +208,7 @@ static void resolve_ground(Aircraft *a, const Controls *c, float dt, float lift_
+ 
+ float aircraft_mass(const Aircraft *a)
+ {
+-    return a->def->mass + a->fuel;
++    return a->def->mass + a->fuel + a->payload + (float)a->rounds * a->def->round_mass;
+ }
+ 
+ static float engine_thrust(Aircraft *a, const AircraftDef *d, const AirData *air, float dt)
+diff --git a/src/flight.h b/src/flight.h
+index 7f10fd7..3f69cf7 100644
+--- a/src/flight.h
++++ b/src/flight.h
+@@ -19,6 +19,11 @@ typedef struct AircraftDef {
+     /* mass / aerodynamics */
+     float mass;                    /* kg, empty weight incl. pilot (fuel is added on top) */
+     float fuel_cap;                /* kg of usable internal fuel */
++    float max_mass;                /* kg, maximum takeoff weight (overload) */
++    float max_payload;             /* kg of external stores under the wings */
++    int   ngun;                    /* fixed cannons */
++    int   gun_rounds;              /* rounds per gun */
++    float round_mass;              /* kg per round (cartridge + link) */
+     float sfc_dry;                 /* fuel kg per N of thrust per second, dry */
+     float sfc_ab;                  /* the same averaged over a full-afterburner thrust */
+     float wing_area;               /* m^2 */
+@@ -63,6 +68,8 @@ typedef struct Aircraft {
+     float throttle;                /* commanded thrust: 0..1 dry, 1..1.5 = afterburner range (1.1 = 110 %) */
+     int   thr_gate;                /* 1 while the throttle may continue past 100 % */
+     float fuel;                    /* kg left */
++    float payload;                 /* kg of external stores carried (none until stores exist) */
++    int   rounds;                  /* cannon rounds left, all guns */
+     float fuel_flow;               /* kg/s, both engines */
+     int   flameout;                /* out of fuel: engines dead */
+     float engine;                  /* spooled engine speed 0..1, follows throttle with a lag */

@@ -10,6 +10,10 @@ const AircraftDef DEF_G91Y = {
     "aircraft/g91y_gear.obj",
     4000.0f,        /* empty 3,900 kg + pilot and equipment */
     1900.0f,        /* usable internal fuel kg (estimate - no published figure found) */
+    8700.0f,        /* maximum takeoff weight kg (overload) */
+    1814.0f,        /* maximum external payload kg */
+    2, 125,         /* 2 x 30 mm DEFA cannons, 125 rounds each */
+    0.43f,          /* kg per 30 mm round */
     3.51e-5f,       /* dry SFC: 1.24 lb/lbf/h (J85-21 class) in kg/N/s */
     6.03e-5f,       /* afterburner SFC: 2.13 lb/lbf/h */
     18.1f,          /* wing area m^2 */
