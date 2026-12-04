@@ -79,3 +79,12 @@ const char *assets_last_dir(void)
 {
     return g_last;
 }
+
+void assets_search_list(char *buf, int size)
+{
+    int i, n = 0;
+    if (size <= 0) return;
+    buf[0] = '\0';
+    for (i = 0; i < g_ndirs && n < size - 1; i++)
+        n += SDL_snprintf(buf + n, (size_t)(size - n), "  %s\n", g_dirs[i]);
+}

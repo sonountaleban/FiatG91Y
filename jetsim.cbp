@@ -78,6 +78,10 @@
 			<Option compilerVar="CC" />
 		</Unit>
 		<Unit filename="src/assets.h" />
+		<Unit filename="src/atmos.c">
+			<Option compilerVar="CC" />
+		</Unit>
+		<Unit filename="src/atmos.h" />
 		<Unit filename="src/camera.c">
 			<Option compilerVar="CC" />
 		</Unit>

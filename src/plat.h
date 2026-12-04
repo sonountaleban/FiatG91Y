@@ -52,5 +52,7 @@ void plat_size(int *w, int *h);
 void plat_gl_bits(int *depth, int *stencil, int *dbuf);
 unsigned long plat_ticks(void);       /* milliseconds */
 void plat_delay(unsigned long ms);
+/* Shows an error box (and logs it); the caller then cleans up and exits. */
+void plat_fatal(const char *message);
 
 #endif

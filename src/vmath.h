@@ -16,6 +16,7 @@ float m_sqrt(float x);
 float m_atan2(float y, float x);
 float m_asin(float x);
 float m_exp(float x);
+float m_pow(float x, float y);
 float m_fabs(float x);
 float m_clampf(float x, float lo, float hi);
 float m_lerpf(float a, float b, float t);

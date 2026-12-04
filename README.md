@@ -1,4 +1,4 @@
-# JetSim - step 3a: OBJ models (Fiat G.91Y flight over the desert)
+# JetSim - step 3a: OBJ models, afterburner, air model
 
 ANSI C (C89), SDL2 + OpenGL 2.1 fixed function, no other dependencies.
 
@@ -32,7 +32,7 @@ hitting terrain crashes the aircraft; R restarts.
 | Up / Down | stick forward (nose down) / back (nose up) |
 | Left / Right | roll |
 | A / D | rudder (nosewheel steering on the ground) |
-| W / S | throttle up / down |
+| W / S | throttle up / down; at 100 % press W again = afterburner on/off (lowering the throttle cuts it) |
 | B | wheel brakes (hold) |
 | G | landing gear + flaps (retracts only above 4 m) |
 | C | chase / cockpit camera |
@@ -42,13 +42,21 @@ hitting terrain crashes the aircraft; R restarts.
 | F2 / F3 / F4 / F5 / F6 | wireframe / fog / lighting / vsync / auto time of day |
 | [ and ] | change the hour |
 
-Joystick (optional): axis 0 roll, axis 1 pitch; buttons 0 brake, 1 gear, 2 camera. Mapping constants are at the
+Joystick (optional): axis 0 roll, axis 1 pitch; buttons 0 brake, 1 gear, 2 camera, 3 afterburner. Mapping constants are at the
 top of the scene section in `main.c`.
 
 ## Flight model notes
 The stick commands angle of attack (g-limited to 7 g, 1 g trimmed), so hands-off the aircraft holds its flight path.
-Pulling harder than the stall angle at low speed stalls the wing: the nose drops until it flies again.
-Flaps come with the gear. All numbers are in `src/aircraft_defs.c`.
+The stick alone stops just short of the stall angle; the wing stalls when the speed is too low to hold the flight path
+(angle of attack passes the stall angle). The nose then drops and stays down until you release the stick and the
+angle of attack is back well below the stall, so it no longer flickers on and off.
+Flaps come with the gear.
+
+Engines: 2 x J85-GE-13A, 12.12 kN dry and 18.15 kN with afterburner each (`aircraft_defs.c`). The engines spool with
+a lag (about 3 s idle to full), the afterburner lights in ~0.7 s and needs full power. Thrust follows air density
+(`atmos.c`: lapse rate from the ground temperature of the day, hydrostatic pressure, moist-air density, speed of sound
+for Mach and wave drag from Mach 0.8). The defaults are a dry desert day: 35 C, 10 % humidity, 1013 hPa (ISA+20 K),
+so the aircraft is noticeably less powerful than on a standard day. Change it with `atmos_set()`. All numbers are in `src/aircraft_defs.c`.
 
 ## Layout
 `plat.*` SDL window/input/time (the only file a port should need to touch), `glh.h` GL includes, `vmath.*` math,
@@ -58,15 +66,14 @@ world (ground height, solid objects), `flight.*` flight model + ground handling 
 Conventions: +Y up, nose points to -Z, metres, body axes x right / y up / z back.
 
 ## Models (Wavefront OBJ, editable in Blender)
-Everything except terrain lives in `data/` as OBJ + MTL files: `data/aircraft/g91y.obj` (airframe, 834 triangles),
-`g91y_gear.obj` (drawn only with the gear down) and `g91y.mtl` (flat colours from `Kd`). The loader fan-triangulates
+Everything except terrain lives in `data/` as OBJ + MTL files: `data/aircraft/g91y.obj` (airframe, 954 triangles),
+`g91y_gear.obj` (drawn only with the gear down) and `g91y.mtl` (flat colours from `Kd`). The airframe has twin nozzles and four empty underwing pylons; stores come later. The loader fan-triangulates
 polygons, accepts `v`, `v/vt`, `v//vn`, `v/vt/vn` and negative indices, keeps UVs for later texturing and recomputes
 face normals (flat shading), so faces must be counter-clockwise seen from outside.
 Blender export: Forward = -Z, Up = Y (defaults), scale 1.0 (metres), Write Materials on. Origin = centre of gravity,
-nose towards -Z. If a file is missing the game falls back to the built-in low-poly model and logs it.
+nose towards -Z. A missing required file is a fatal error: the game shows a message box listing the folders it searched and quits.
 `python3 tools/gen_g91y.py` regenerates the G.91Y starting model (overwrites your edits to those files!).
 
 ## Adding an aircraft
 Export `data/aircraft/xxx.obj` (+ gear OBJ), add an `AircraftDef` in `aircraft_defs.c` (file names, mass, thrust, wing
-area, gear and crash points), declare it in `flight.h`. The built-in `build` function is only a fallback; pass a
-function that builds a box if you do not want one. Vehicles and buildings follow in step 4 via `world_point_solid()`.
+area, nozzles, gear and crash points), declare it in `flight.h`. Vehicles and buildings follow in step 4 via `world_point_solid()`.

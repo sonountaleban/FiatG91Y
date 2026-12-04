@@ -1,6 +1,6 @@
 /* models.h - procedural low-poly models, runway and chunked desert terrain.
- * Pattern: one model_build_xxx(Mesh *) per aircraft/vehicle/building, referenced
- * from a data table (see aircraft_defs.c). */
+ * Aircraft, vehicle and building models are OBJ files (see objload.h); only the
+ * runway and the terrain are generated here. */
 #ifndef MODELS_H
 #define MODELS_H
 
@@ -17,7 +17,6 @@ typedef struct Terrain {
     int   total_tris;
 } Terrain;
 
-void  model_build_g91y(Mesh *m);       /* Fiat G.91Y, nose at -Z, ~11.6 m long */
 void  model_build_runway(Mesh *m);     /* 2 km runway along Z at x = 0, y ~ 0 */
 
 float terrain_height(float x, float z);

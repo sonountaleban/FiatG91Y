@@ -118,10 +118,13 @@ def build_airframe():
           ( 5.10,  0.05, 0.56, 0.50, 0.50),
           ( 5.90,  0.05, 0.52, 0.46, 0.46)]
     rings = [ellipse_ring(z, cy, hw, ht, hb, N, power=2.3) for z, cy, hw, ht, hb in st]
-    loft(o, rings, camo_split, cap0=None, cap1=None)
-    # exhaust nozzle: slightly tapered ring, dark cap
-    nz = [ellipse_ring(5.90, 0.05, 0.52, 0.46, 0.46, N), ellipse_ring(6.17, 0.05, 0.47, 0.42, 0.42, N)]
-    loft(o, nz, uniform('metal'), cap1='dark')
+    loft(o, rings, camo_split, cap0=None, cap1='metal')
+    # twin exhaust nozzles (two J85 side by side), each with a dark exit
+    for sgn in (-1, 1):
+        nz = [ellipse_ring(5.60, 0.05, 0.25, 0.25, 0.25, 12, cx=sgn*0.26),
+              ellipse_ring(5.90, 0.05, 0.26, 0.26, 0.26, 12, cx=sgn*0.26),
+              ellipse_ring(6.17, 0.05, 0.23, 0.23, 0.23, 12, cx=sgn*0.26)]
+        loft(o, nz, uniform('metal'), cap1='dark')
     # nose probe (pitot boom)
     pr = []
     for z, r in ((-5.15, 0.035), (-5.50, 0.012)):
@@ -157,15 +160,21 @@ def build_airframe():
     def wing_matf(fc, c):
         return 'camo_top' if fc[1] > c[1] + 0.005 else 'belly'
     for sgn in (-1, 1):
-        secs = [wing_section(sgn*0.55, -0.30, -0.90, 3.30, 0.36),
-                wing_section(sgn*2.40, -0.26, 0.10, 2.10, 0.22),
-                wing_section(sgn*4.50, -0.20, 1.10, 1.30, 0.12)]
+        secs = [wing_section(sgn*0.55, -0.30, -0.10, 3.30, 0.36),
+                wing_section(sgn*2.40, -0.26, 0.95, 2.05, 0.22),
+                wing_section(sgn*4.50, -0.20, 2.00, 1.00, 0.12)]
         loft(o, secs, wing_matf, cap0=None, cap1='camo_side')
-        # underwing pylon + stub tank (weapon station)
-        x = sgn * 2.2
-        pyl = [[(x+0.05, -0.20, 0.0), (x+0.05, -0.20, 1.1), (x-0.05, -0.20, 1.1), (x-0.05, -0.20, 0.0)],
-               [(x+0.05, -0.45, -0.1), (x+0.05, -0.45, 1.0), (x-0.05, -0.45, 1.0), (x-0.05, -0.45, -0.1)]]
-        loft(o, pyl, uniform('metal'), cap0='metal', cap1='metal')
+        # two underwing hardpoints per wing (4 in all): x = 2.2 m and 3.1 m from the centreline
+        for hx_, ln in ((2.2, 1.5), (3.1, 1.2)):
+            x = sgn * hx_
+            f = (hx_ - 0.55) / (4.50 - 0.55)               # position along the wing
+            zle = -0.10 + (2.00 + 0.10) * f
+            chord = 3.30 + (1.00 - 3.30) * f
+            ybot = -0.30 + 0.10 * f - (0.36 + (0.12 - 0.36) * f) * 0.45
+            z0 = zle + chord * 0.15
+            pyl = [[(x+0.05, ybot + 0.08, z0), (x+0.05, ybot + 0.08, z0 + ln), (x-0.05, ybot + 0.08, z0 + ln), (x-0.05, ybot + 0.08, z0)],
+                   [(x+0.05, ybot - 0.22, z0 + 0.1), (x+0.05, ybot - 0.22, z0 + ln - 0.2), (x-0.05, ybot - 0.22, z0 + ln - 0.2), (x-0.05, ybot - 0.22, z0 + 0.1)]]
+            loft(o, pyl, uniform('metal'), cap0='metal', cap1='metal')
 
     # --- tailplane (slab), mounted low on the rear fuselage
     for sgn in (-1, 1):
@@ -176,9 +185,9 @@ def build_airframe():
     # --- fin: sections are (x thickness) rings in the xz plane, stacked in y
     def fin_section(y, zle, chord, thick):
         return [(0, y, zle), (thick, y, zle + chord*0.4), (0, y, zle + chord), (-thick, y, zle + chord*0.4)]
-    fin = [fin_section(0.35, 2.90, 3.10, 0.09),
-           fin_section(1.60, 3.70, 2.30, 0.065),
-           fin_section(2.90, 4.80, 1.30, 0.04)]
+    fin = [fin_section(0.35, 3.30, 2.70, 0.09),
+           fin_section(1.60, 4.10, 2.00, 0.065),
+           fin_section(2.90, 5.10, 1.00, 0.04)]
     loft(o, fin, uniform('camo_top'), cap1='camo_top')
     # rudder trim stripe near the top (marking) as a thin slab
     # (kept separate so it can be recoloured / replaced by a texture later)

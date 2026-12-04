@@ -14,6 +14,7 @@ float m_asin(float x)
     return (float)asin((double)x);
 }
 float m_exp(float x)  { return (float)exp((double)x); }
+float m_pow(float x, float y) { return (float)pow((double)x, (double)y); }
 
 float m_clampf(float x, float lo, float hi)
 {

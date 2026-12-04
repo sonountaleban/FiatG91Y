@@ -14,5 +14,7 @@ char *assets_read(const char *name, size_t *size);
 void  assets_free(void *p);
 /* The directory a file was found in last time (for log messages). */
 const char *assets_last_dir(void);
+/* The folders searched, one per line (for error messages). */
+void assets_search_list(char *buf, int size);
 
 #endif

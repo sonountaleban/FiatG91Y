@@ -151,6 +151,12 @@ void plat_poll(Input *in)
     }
 }
 
+void plat_fatal(const char *message)
+{
+    SDL_Log("FATAL: %s", message);
+    SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "JetSim - fatal error", message, g_win);
+}
+
 void plat_swap(void)
 {
     SDL_GL_SwapWindow(g_win);

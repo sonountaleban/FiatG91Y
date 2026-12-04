@@ -323,6 +323,55 @@ static void apply_lights(const Sky *s)
 }
 
 /* ------------------------------------------------------------------ */
+/* afterburner flames: two nested translucent cones per nozzle          */
+
+static void flame_cone(float cx, float cy, float cz, float r, float len,
+                       float cr, float cg, float cb, float ca)
+{
+    int i;
+    float t;
+
+    glBegin(GL_TRIANGLE_FAN);
+    glColor4f(cr, cg, cb, ca);                   /* tip, behind the nozzle (+Z) */
+    glVertex3f(cx, cy, cz + len);
+    for (i = 0; i <= 10; i++) {
+        t = 6.2831853f * (float)i / 10.0f;
+        glColor4f(cr, cg * 0.8f, cb * 0.5f, ca * 1.6f > 1.0f ? 1.0f : ca * 1.6f);
+        glVertex3f(cx + r * m_cos(t), cy + r * m_sin(t), cz);
+    }
+    glEnd();
+}
+
+/* Call with the aircraft model matrix applied. */
+static void draw_afterburner(const Aircraft *a, float time)
+{
+    const AircraftDef *d = a->def;
+    float len, fl;
+    int i;
+
+    if (a->ab_level <= 0.01f)
+        return;
+    glDisable(GL_LIGHTING);
+    glDisable(GL_CULL_FACE);
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    glDepthMask(GL_FALSE);
+    glShadeModel(GL_SMOOTH);
+    for (i = 0; i < d->nnozzle; i++) {
+        fl = 0.88f + 0.12f * m_sin(time * 47.0f + (float)i * 2.1f)
+                   + 0.06f * m_sin(time * 113.0f + (float)i);
+        len = 4.2f * a->ab_level * fl;
+        flame_cone(d->nozzle[i].x, d->nozzle[i].y, d->nozzle[i].z,
+                   d->nozzle_r * 1.15f, len, 1.0f, 0.42f, 0.05f, 0.30f);
+        flame_cone(d->nozzle[i].x, d->nozzle[i].y, d->nozzle[i].z,
+                   d->nozzle_r * 0.65f, len * 0.62f, 1.0f, 0.88f, 0.35f, 0.55f);
+    }
+    glDepthMask(GL_TRUE);
+    glDisable(GL_BLEND);
+    glEnable(GL_CULL_FACE);
+}
+
+/* ------------------------------------------------------------------ */
 /* scene                                                               */
 
 #define START_Z   960.0f
@@ -347,6 +396,7 @@ static Scene g_scene;
 #define JOY_BTN_BRAKE      0
 #define JOY_BTN_GEAR       1
 #define JOY_BTN_CAMERA     2
+#define JOY_BTN_AFTERBURN  3
 
 static void reset_flight(Scene *sc)
 {
@@ -403,19 +453,19 @@ static void draw_hud(const App *app, const Scene *sc, const Report *rep,
               "SPACE PAUSE  F1 REPORT  F2 WIRE  F3 FOG  F4 LIGHT  F5 VSYNC  F6 TIME  [ ] HOUR");
     y -= lsm;
     font_text(6.0f, y, sm, 0.9f, 0.9f, 0.9f,
-              "ARROWS PITCH/ROLL  A/D RUDDER  W/S THROTTLE  B BRAKE  G GEAR  C CAMERA  R RESTART");
+              "ARROWS PITCH/ROLL  A/D RUDDER  W/S THR (W AGAIN=AB)  B BRAKE  G GEAR  C CAMERA  R RESTART");
 
     hdg = (int)(m_atan2(a->fwd.x, -a->fwd.z) * 57.29578f + 0.5f);
     if (hdg < 0) hdg += 360;
     hdg %= 360;
     y -= lbg + 2.0f;
-    SDL_snprintf(buf, sizeof(buf), "HDG %03d  THR %d%%  G %.1f  AOA %.1f  GEAR %s",
-                 hdg, (int)(a->throttle * 100.0f + 0.5f), a->g_load,
+    SDL_snprintf(buf, sizeof(buf), "HDG %03d  THR %d%%%s  G %.1f  AOA %.1f  GEAR %s",
+                 hdg, (int)(a->throttle * 100.0f + 0.5f), a->afterburner ? " AB" : "", a->g_load,
                  a->alpha * 57.2958f, a->gear_down ? "DOWN" : "UP");
     font_text(6.0f, y, bg, 0.7f, 1.0f, 0.7f, buf);
     y -= lbg;
-    SDL_snprintf(buf, sizeof(buf), "SPD %d KMH  ALT %d M  AGL %d M  VS %.1f M/S",
-                 (int)(a->speed * 3.6f), (int)a->pos.y, (int)a->agl, a->vsi);
+    SDL_snprintf(buf, sizeof(buf), "SPD %d KMH  M %.2f  ALT %d M  AGL %d M  VS %.1f M/S",
+                 (int)(a->speed * 3.6f), a->mach, (int)a->pos.y, (int)a->agl, a->vsi);
     font_text(6.0f, y, bg, 0.7f, 1.0f, 0.7f, buf);
 
     if (sc->cam.mode == CAM_COCKPIT)
@@ -518,6 +568,7 @@ static void render(const App *app, const Sky *sky, Scene *sc, const Report *rep,
             mesh_draw(&sc->ac_gear);
             tris += sc->ac_gear.ntri;
         }
+        draw_afterburner(&sc->ac, app->time);
         glPopMatrix();
     }
 
@@ -533,17 +584,31 @@ static void render(const App *app, const Sky *sky, Scene *sc, const Report *rep,
 
 /* Loads the airframe (and gear) OBJ of an aircraft; falls back to the built-in
  * low-poly model when the data folder cannot be found. */
-static void load_aircraft_meshes(const AircraftDef *d, Mesh *body, Mesh *gear)
+static int load_required(const char *file, Mesh *m)
+{
+    char dirs[1024], msg[1600];
+
+    if (obj_load(file, 1.0f, m, NULL))
+        return 1;
+    assets_search_list(dirs, (int)sizeof(dirs));
+    SDL_snprintf(msg, sizeof(msg),
+                 "Cannot load required file '%s'.\n\n"
+                 "Searched in:\n%s\n"
+                 "Run the game from the project folder, or use --data DIR.", file, dirs);
+    plat_fatal(msg);
+    return 0;
+}
+
+/* Returns 0 after showing a fatal error when a required model is missing. */
+static int load_aircraft_meshes(const AircraftDef *d, Mesh *body, Mesh *gear)
 {
     mesh_init(body);
     mesh_init(gear);
-    if (!d->model_file || !obj_load(d->model_file, 1.0f, body, NULL)) {
-        SDL_Log("Using the built-in low-poly %s model", d->name);
-        mesh_free(body);
-        d->build(body);
-    }
-    if (d->gear_file && !obj_load(d->gear_file, 1.0f, gear, NULL))
-        SDL_Log("No gear model for %s (gear will be invisible)", d->name);
+    if (!load_required(d->model_file, body))
+        return 0;
+    if (d->gear_file && !load_required(d->gear_file, gear))
+        return 0;
+    return 1;
 }
 
 /* ------------------------------------------------------------------ */
@@ -679,7 +744,13 @@ int main(int argc, char *argv[])
 
     font_init();
     assets_init(opt.data_dir);
-    load_aircraft_meshes(&DEF_G91Y, &sc->ac_mesh, &sc->ac_gear);
+    if (!load_aircraft_meshes(&DEF_G91Y, &sc->ac_mesh, &sc->ac_gear)) {
+        mesh_free(&sc->ac_mesh);
+        mesh_free(&sc->ac_gear);
+        font_shutdown();
+        plat_shutdown();
+        return 1;
+    }
     mesh_init(&sc->runway);
     model_build_runway(&sc->runway);
     terrain_build(&sc->terrain);
@@ -735,6 +806,9 @@ int main(int argc, char *argv[])
         }
         if (in.pressed[KEY_G] || in.joy_pressed[JOY_BTN_GEAR])
             ctl.gear_toggle = 1;
+        /* W again at 100 % throttle lights the afterburner (the sim ignores it otherwise) */
+        if (in.pressed[KEY_W] || in.joy_pressed[JOY_BTN_AFTERBURN])
+            ctl.ab_request = 1;
 
         accum += frame_ms;
         while (accum >= SIM_DT_MS) {
@@ -743,6 +817,7 @@ int main(int argc, char *argv[])
                 app.time += dt;
                 aircraft_step(&sc->ac, &ctl, dt);
                 ctl.gear_toggle = 0;               /* consumed */
+                ctl.ab_request = 0;
                 camera_update(&sc->cam, &sc->ac, dt);
                 if (app.tod_auto) app.hour += dt * 0.5f;
             }

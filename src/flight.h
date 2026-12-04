@@ -2,7 +2,7 @@
  * Body axes: x right, y up, z back (nose points to -z). World: +Y up.
  *
  * Aircraft types are pure data (AircraftDef). To add one, fill in a def in
- * aircraft_defs.c and write its model_build_xxx(); nothing else changes. */
+ * aircraft_defs.c; nothing else changes. */
 #ifndef FLIGHT_H
 #define FLIGHT_H
 
@@ -14,13 +14,16 @@
 
 typedef struct AircraftDef {
     const char *name;
-    void (*build)(Mesh *m);        /* built-in fallback model, used if the OBJ is missing */
-    const char *model_file;        /* OBJ under data/, e.g. "aircraft/g91y.obj" (nose -Z, +Y up, metres) */
+    const char *model_file;        /* OBJ under data/ (required), e.g. "aircraft/g91y.obj" (nose -Z, +Y up, metres) */
     const char *gear_file;         /* OBJ drawn only while the gear is down, or NULL */
     /* mass / aerodynamics */
     float mass;                    /* kg, loaded */
     float wing_area;               /* m^2 */
-    float thrust;                  /* N, all engines, static */
+    float thrust;                  /* N, all engines, dry (max, no afterburner), static sea level ISA */
+    float thrust_ab;               /* N, all engines with afterburner, 0 = no afterburner */
+    int   nnozzle;                 /* exhaust nozzles (afterburner flames are drawn here) */
+    Vec3  nozzle[2];               /* nozzle exit centres, body axes */
+    float nozzle_r;                /* nozzle exit radius, m */
     float cl_alpha;                /* lift slope per radian */
     float alpha_stall;             /* radians */
     float cd0, k_induced;
@@ -44,6 +47,7 @@ typedef struct Controls {
     float yaw;                     /* +1 = nose right */
     float throttle_rate;           /* change per second, -1..1 */
     float throttle_set;            /* absolute 0..1, or < 0 for "not used" */
+    int   ab_request;              /* edge: afterburner key pressed (works only at 100% throttle) */
     float brake;                   /* 0..1 */
     int   gear_toggle;             /* edge: 1 on the frame it was pressed */
 } Controls;
@@ -52,7 +56,11 @@ typedef struct Aircraft {
     const AircraftDef *def;
     Vec3 pos, vel;
     Vec3 fwd, up, right;           /* orthonormal basis, fwd = up x right */
-    float throttle;
+    float throttle;                /* commanded 0..1 (1 = max dry) */
+    float engine;                  /* spooled engine speed 0..1, follows throttle with a lag */
+    int   afterburner;             /* afterburner commanded on */
+    float ab_level;                /* 0..1 actual afterburner light-up, for thrust and flames */
+    float mach, rho;               /* air data for the HUD */
     int   gear_down;
     int   on_ground;
     int   crashed;

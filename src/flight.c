@@ -1,8 +1,9 @@
 #include "flight.h"
+#include "atmos.h"
 #include "world.h"
 
 #define GRAVITY 9.81f
-#define RHO0    1.225f
+#define RHO0    1.225f      /* ISA sea-level density, reference for sigma */
 
 /* ------------------------------------------------------------------ */
 /* helpers                                                             */
@@ -56,6 +57,11 @@ void aircraft_init(Aircraft *a, const AircraftDef *def, Vec3 pos, float heading)
     a->pos = v3(pos.x, world_ground_height(pos.x, pos.z) - lowest, pos.z);
     a->vel = v3(0.0f, 0.0f, 0.0f);
     a->throttle = 0.0f;
+    a->engine = 0.0f;
+    a->afterburner = 0;
+    a->ab_level = 0.0f;
+    a->mach = 0.0f;
+    a->rho = RHO0;
     a->gear_down = 1;
     a->on_ground = 1;
     a->crashed = 0;
@@ -188,6 +194,40 @@ static void resolve_ground(Aircraft *a, const Controls *c, float dt, float lift_
 }
 
 /* ------------------------------------------------------------------ */
+/* engine: spool lag, afterburner light-up, density and ram effects     */
+
+#define IDLE_FRAC   0.05f      /* idle thrust, fraction of max dry */
+
+static float engine_thrust(Aircraft *a, const AircraftDef *d, const AirData *air, float dt)
+{
+    float target, rate, ab_target, ram, t, t_dry;
+
+    /* spool: slow to accelerate, quicker to decelerate */
+    target = a->throttle;
+    rate = target > a->engine ? 0.30f : 0.60f;
+    if (m_fabs(target - a->engine) < rate * dt)
+        a->engine = target;
+    else
+        a->engine += (target > a->engine ? rate : -rate) * dt;
+
+    /* afterburner lights in about 0.7 s and cuts out in about 0.3 s; it needs the
+     * engines near full power */
+    ab_target = (a->afterburner && a->engine > 0.95f) ? 1.0f : 0.0f;
+    if (ab_target > a->ab_level)
+        a->ab_level = m_clampf(a->ab_level + dt / 0.7f, 0.0f, 1.0f);
+    else
+        a->ab_level = m_clampf(a->ab_level - dt / 0.3f, 0.0f, 1.0f);
+
+    /* thrust lapse: proportional to air density (hot desert air costs thrust), plus
+     * a ram term that first costs thrust and then gives it back near Mach 1 */
+    ram = 1.0f - 0.35f * a->mach + 0.55f * a->mach * a->mach;
+    ram = m_clampf(ram, 0.6f, 1.3f);
+    t_dry = d->thrust * (IDLE_FRAC + (1.0f - IDLE_FRAC) * a->engine);
+    t = t_dry + (d->thrust_ab - d->thrust) * a->ab_level;
+    return t * m_pow(air->sigma, 0.85f) * ram;
+}
+
+/* ------------------------------------------------------------------ */
 /* main step                                                           */
 
 void aircraft_step(Aircraft *a, const Controls *c, float dt)
@@ -197,6 +237,7 @@ void aircraft_step(Aircraft *a, const Controls *c, float dt)
     float cl, cd, cl_att, cl_plate, w, cl_req, a1g, ahi, alo, acmd, thrust;
     float qrate, prate, rrate, qlim, aabs, wgt, lift_mag, ag, sb, cd0, cosg;
     Vec3 vhat, ldir, lift, drag, side, force;
+    AirData air;
     int i;
     (void)i;
 
@@ -212,10 +253,19 @@ void aircraft_step(Aircraft *a, const Controls *c, float dt)
     else
         a->throttle += c->throttle_rate * dt;
     a->throttle = m_clampf(a->throttle, 0.0f, 1.0f);
+    /* afterburner: press the key again with the throttle at 100 %; cutting the
+     * throttle below max (or no afterburner on this type) switches it off */
+    if (c->ab_request && a->throttle >= 0.999f && d->thrust_ab > 0.0f)
+        a->afterburner = !a->afterburner;
+    if (a->throttle < 0.98f || d->thrust_ab <= 0.0f)
+        a->afterburner = 0;
 
     /* air data */
     speed = v3_len(a->vel);
-    rho = RHO0 * m_exp(-(a->pos.y > 0.0f ? a->pos.y : 0.0f) / 8500.0f);
+    atmos_get(a->pos.y, &air);
+    rho = air.rho;
+    a->rho = rho;
+    a->mach = speed / air.sound;
     qdyn = 0.5f * rho * speed * speed;
     vhat = speed > 0.5f ? v3_scale(a->vel, 1.0f / speed) : a->fwd;
     vF = v3_dot(a->vel, a->fwd);
@@ -241,8 +291,9 @@ void aircraft_step(Aircraft *a, const Controls *c, float dt)
 
     /* drag, with a transonic rise */
     cd0 = d->cd0;
-    if (speed > 270.0f) {
-        sb = (speed - 270.0f) / 70.0f;
+    if (a->mach > 0.8f) {                     /* wave drag from Mach 0.8 */
+        sb = (a->mach - 0.8f) / 0.15f;
+        if (sb > 3.0f) sb = 3.0f;
         cd0 *= 1.0f + sb * sb;
     }
     sb = m_sin(alpha);
@@ -253,8 +304,7 @@ void aircraft_step(Aircraft *a, const Controls *c, float dt)
         cd += d->gear_cd;
 
     /* forces */
-    thrust = a->throttle * d->thrust * (0.3f + 0.7f * rho / RHO0)
-             * (1.0f - 0.2f * m_clampf(speed / 300.0f, 0.0f, 1.0f));
+    thrust = engine_thrust(a, d, &air, dt);
     ldir = v3_sub(a->up, v3_scale(vhat, v3_dot(a->up, vhat)));
     if (v3_len(ldir) > 0.05f) ldir = v3_norm(ldir); else ldir = a->up;
     lift = v3_scale(ldir, qdyn * d->wing_area * cl);
@@ -280,7 +330,7 @@ void aircraft_step(Aircraft *a, const Controls *c, float dt)
     if (a->gear_down) cl_req -= d->flap_cl;
     ag = cl_req / d->cl_alpha;                       /* unclamped alpha for 1 g */
     a1g = m_clampf(ag, -0.05f, as * 0.95f);
-    ahi = as * 1.30f;                                /* full pull can exceed the stall angle */
+    ahi = as * 0.97f;                                /* the stick alone stops just short of the stall angle */
     if (ag > 0.01f && d->g_max * ag * 1.2f < ahi)
         ahi = d->g_max * ag * 1.2f;                  /* g limit (with lag allowance) */
     if (ahi < a1g + 0.02f) ahi = a1g + 0.02f;
@@ -289,9 +339,13 @@ void aircraft_step(Aircraft *a, const Controls *c, float dt)
     acmd = c->pitch >= 0.0f ? a1g + c->pitch * (ahi - a1g)
                             : a1g - c->pitch * (alo - a1g);
 
+    /* Stall: the wing stalls when the angle of attack, which also grows when the speed
+     * is too low to hold the flight path, passes the stall angle. It stays stalled
+     * until the stick is released (no more than 30 % back) and the angle is back
+     * well below the stall, so holding the stick back never makes it flicker. */
     if (speed > 20.0f) {
-        if (alpha > as * 1.05f) a->stall_lock = 1;
-        else if (alpha < as * 0.7f) a->stall_lock = 0;
+        if (alpha > as * 1.03f) a->stall_lock = 1;
+        else if (alpha < as * 0.8f && c->pitch < 0.3f) a->stall_lock = 0;
     } else {
         a->stall_lock = 0;
     }
@@ -309,7 +363,7 @@ void aircraft_step(Aircraft *a, const Controls *c, float dt)
     prate = c->roll * d->roll_rate * eff_r;
     rrate = (c->yaw * d->yaw_rate + 3.0f * beta) * eff;
 
-    a->stalled = a->stall_lock || (aabs > as && speed > 20.0f);
+    a->stalled = a->stall_lock;
     rotate_pair(&a->fwd, &a->up, qrate * dt);
     rotate_pair(&a->up, &a->right, prate * dt);
     rotate_pair(&a->fwd, &a->right, rrate * dt);
