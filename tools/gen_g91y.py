@@ -18,6 +18,8 @@ MATS = {            # name: Kd
     'metal':     (0.45, 0.45, 0.47),
     'tyre':      (0.06, 0.06, 0.06),
     'marking':   (0.75, 0.15, 0.12),
+    'chute_o':   (0.85, 0.45, 0.12),   # drag chute gores
+    'chute_w':   (0.88, 0.88, 0.84),
 }
 
 class Obj:
@@ -37,6 +39,9 @@ class Obj:
         cz = (a[2]+b[2]+c[2])/3.0 - inside[2]
         if n[0]*cx + n[1]*cy + n[2]*cz < 0:
             b, c = c, b
+        ia, ib, ic = self.vert(a), self.vert(b), self.vert(c)
+        self.f.append((mat, [ia, ib, ic]))
+    def tri_raw(self, mat, a, b, c):
         ia, ib, ic = self.vert(a), self.vert(b), self.vert(c)
         self.f.append((mat, [ia, ib, ic]))
     def quad(self, mat, a, b, c, d, inside):
@@ -244,6 +249,36 @@ def build_gear():
         o.quad('camo_side', (s*0.60, -0.70, 0.25), (s*0.60, -0.70, 1.15), (s*1.00, -0.40, 1.15), (s*1.00, -0.40, 0.25), (0.0, 0.0, 0.7))
     return o
 
+def build_chute():
+    """Drag (brake) chute, drawn behind the tail when deployed. Origin = attachment point at the
+    tail (the game puts it at the rear of the fuselage), the canopy trails towards +Z."""
+    o = Obj()
+    cz, R, N = 9.6, 1.9, 12
+    rings = []
+    for th in (0.0, 28.0, 56.0, 82.0, 100.0):
+        t = math.radians(th)
+        ring = []
+        for i in range(N):
+            ph = 2*math.pi*i/N
+            ring.append((R*math.sin(t)*math.cos(ph), R*math.sin(t)*math.sin(ph), cz + 0.85*R*math.cos(t)))
+        rings.append(ring)
+    for r0, r1 in zip(rings[:-1], rings[1:]):
+        for i in range(N):
+            j = (i + 1) % N
+            mat = 'chute_o' if i % 2 == 0 else 'chute_w'
+            if r0[i][0] == 0.0 and r0[i][1] == 0.0:    # apex ring collapses to a point
+                o.tri_raw(mat, r0[i], r1[i], r1[j]); o.tri_raw(mat, r0[i], r1[j], r1[i])
+            else:
+                for a, b, c in ((r0[i], r1[i], r1[j]), (r0[i], r1[j], r0[j])):
+                    o.tri_raw(mat, a, b, c); o.tri_raw(mat, a, c, b)      # visible from both sides
+    # shroud lines from the attachment point to the rim
+    for i in range(N):
+        p = rings[-1][i]
+        w = 0.03
+        o.tri_raw('metal', (0, 0, 0), (p[0], p[1], p[2]), (w, w, 0.0))
+        o.tri_raw('metal', (0, 0, 0), (w, w, 0.0), (p[0], p[1], p[2]))
+    return o
+
 def write_mtl(path):
     with open(path, 'w') as f:
         f.write('# Fiat G.91Y materials (Kd is the flat colour used by the game)\n')
@@ -256,4 +291,5 @@ if __name__ == '__main__':
     write_mtl(os.path.join(out, 'g91y.mtl'))
     n1 = build_airframe().write(os.path.join(out, 'g91y.obj'), 'g91y.mtl', 'Fiat G.91Y airframe')
     n2 = build_gear().write(os.path.join(out, 'g91y_gear.obj'), 'g91y.mtl', 'Fiat G.91Y landing gear')
-    print('airframe %d tris, gear %d tris -> %s' % (n1, n2, out))
+    n3 = build_chute().write(os.path.join(out, 'g91y_chute.obj'), 'g91y.mtl', 'Fiat G.91Y drag chute')
+    print('airframe %d tris, gear %d tris, chute %d tris -> %s' % (n1, n2, n3, out))

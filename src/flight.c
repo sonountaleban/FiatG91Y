@@ -60,6 +60,9 @@ void aircraft_init(Aircraft *a, const AircraftDef *def, Vec3 pos, float heading)
     a->thr_gate = 0;
     a->fuel = def->fuel_cap;
     a->payload = 0.0f;
+    a->chute = 0;
+    a->chute_open = 0.0f;
+    a->chute_refused = 0;
     a->rounds = def->ngun * def->gun_rounds;
     a->fuel_flow = 0.0f;
     a->flameout = 0;
@@ -93,7 +96,7 @@ static void resolve_ground(Aircraft *a, const Controls *c, float dt, float lift_
 {
     const AircraftDef *d = a->def;
     float pen[MAX_GEAR], maxpen, pen_m, delta, gap, ang, wow, track, wb;
-    float vn, vlong, vlat, dv, steer, vh;
+    float vn, vlong, vlat, dv, steer, vh, elev;
     int i, j, iter, was = a->on_ground, touching = 0;
     Vec3 p, n, fh, rh;
 
@@ -157,6 +160,10 @@ static void resolve_ground(Aircraft *a, const Controls *c, float dt, float lift_
             gap = -delta;
             wow = m_clampf(1.0f - lift_frac, 0.0f, 1.0f);
             ang = gap / wb;
+            /* the elevator takes over from the weight on the nosewheel as the speed builds:
+             * full back stick rotates the nose from about 60 m/s (215 km/h) on */
+            elev = (c->pitch > 0.0f ? c->pitch : 0.0f) * m_smooth(35.0f, 60.0f, v3_len(a->vel));
+            wow *= 1.0f - elev;
             if (ang > wow * 0.45f * dt) ang = wow * 0.45f * dt;
             rotate_pair(&a->fwd, &a->up, -ang);     /* nose settles onto the wheel */
         }
@@ -314,6 +321,19 @@ void aircraft_step(Aircraft *a, const Controls *c, float dt)
     a->throttle = m_clampf(a->throttle, 0.0f, thr_max);
     a->afterburner = a->throttle > 1.001f;
 
+    /* drag chute: deploy below its speed limit, press again to jettison */
+    a->chute_refused = 0;
+    if (c->chute_toggle && d->chute_cda > 0.0f) {
+        if (a->chute)
+            a->chute = 0;
+        else if (v3_len(a->vel) <= d->chute_max_speed)
+            a->chute = 1;
+        else
+            a->chute_refused = 1;
+    }
+    if (a->chute) a->chute_open = m_clampf(a->chute_open + dt / 1.2f, 0.0f, 1.0f);
+    else          a->chute_open = 0.0f;
+
     /* air data */
     speed = v3_len(a->vel);
     atmos_get(a->pos.y, &air);
@@ -362,7 +382,7 @@ void aircraft_step(Aircraft *a, const Controls *c, float dt)
     ldir = v3_sub(a->up, v3_scale(vhat, v3_dot(a->up, vhat)));
     if (v3_len(ldir) > 0.05f) ldir = v3_norm(ldir); else ldir = a->up;
     lift = v3_scale(ldir, qdyn * d->wing_area * cl);
-    drag = v3_scale(vhat, -qdyn * d->wing_area * cd);
+    drag = v3_scale(vhat, -qdyn * (d->wing_area * cd + d->chute_cda * a->chute_open));
     side = v3_scale(a->right, -qdyn * d->wing_area * m_clampf(0.8f * beta, -0.5f, 0.5f));
     force = v3_add(v3_add(lift, drag), side);
     force = v3_add(force, v3_scale(a->fwd, thrust));
@@ -411,7 +431,7 @@ void aircraft_step(Aircraft *a, const Controls *c, float dt)
 
     qlim = d->g_max * GRAVITY * 1.3f / (speed > 60.0f ? speed : 60.0f);
     if (qlim > d->pitch_rate) qlim = d->pitch_rate;
-    if (a->on_ground && qlim > 0.25f) qlim = 0.25f;
+    if (a->on_ground && qlim > 0.15f) qlim = 0.15f;          /* rotation on the runway: about 8 deg/s */
     qrate = m_clampf(7.0f * (acmd - alpha), -qlim, qlim) * eff_p;
     if (alpha > as)
         qrate -= 0.8f * m_smooth(as, as + 0.15f, alpha);   /* nose drops in a stall */

@@ -133,6 +133,15 @@ static void query_caps(Report *r, int vsync)
 /* ------------------------------------------------------------------ */
 /* sky / time of day                                                   */
 
+/* Where the sun is: a site in the Sahel / sub-Saharan Africa (13 N) at a declination of
+ * +16 deg (late April / mid August), solar noon at 12:15 local time. That gives sunrise
+ * about 06:00 and sunset about 18:30, a short tropical dusk (civil twilight ends ~18:55,
+ * astronomical ~19:35) and a sun that passes almost overhead at noon. */
+#define SITE_LAT_DEG   13.0f
+#define SITE_DEC_DEG   16.0f
+#define SOLAR_NOON     12.25f
+#define DEG2RAD        0.01745329f
+
 static void sky_update(Sky *s, float hour)
 {
     static const float c_white[3]   = { 1.00f, 0.97f, 0.90f };
@@ -147,31 +156,38 @@ static void sky_update(Sky *s, float hour)
     static const float n_zen[3]     = { 0.015f, 0.03f, 0.09f };
     static const float d_zen[3]     = { 0.28f, 0.50f, 0.84f };
     static const float tw_tint[3]   = { 0.45f, 0.20f, 0.05f };
-    float a, elev, k, warm, twil, v, moon;
+    float h, lat, dec, sin_e, east, north, e, sun_k, sky_k, warm, twil, v, moon;
     Vec3 d;
     int i;
 
-    a = (hour - 6.0f) / 12.0f * PI_F;     /* sunrise 06:00, sunset 18:00 */
-    elev = m_sin(a);
-    d = v3_norm(v3(m_cos(a), elev, 0.35f));
-    k = m_smooth(-0.05f, 0.25f, elev);
-    warm = 1.0f - m_clampf(elev * 3.0f, 0.0f, 1.0f);
-    twil = m_clampf(1.0f - m_fabs(elev) / 0.25f, 0.0f, 1.0f);
+    h = (hour - SOLAR_NOON) * 15.0f * DEG2RAD;           /* hour angle */
+    lat = SITE_LAT_DEG * DEG2RAD;
+    dec = SITE_DEC_DEG * DEG2RAD;
+    sin_e = m_sin(lat) * m_sin(dec) + m_cos(lat) * m_cos(dec) * m_cos(h);
+    east  = -m_cos(dec) * m_sin(h);
+    north = m_sin(dec) * m_cos(lat) - m_cos(dec) * m_sin(lat) * m_cos(h);
+    d = v3_norm(v3(east, sin_e, -north));                /* +X east, -Z north */
+    e = m_asin(m_clampf(sin_e, -1.0f, 1.0f)) / DEG2RAD;  /* sun elevation, degrees */
+
+    sun_k = m_smooth(-1.0f, 5.0f, e);                    /* direct sunlight */
+    sky_k = m_smooth(-13.0f, 8.0f, e);                   /* sky brightness: long twilight glow */
+    warm = 1.0f - m_clampf(e / 20.0f, 0.0f, 1.0f);
+    twil = m_clampf(1.0f - m_fabs(e + 2.0f) / 12.0f, 0.0f, 1.0f);
 
     s->sun_dir[0] = d.x; s->sun_dir[1] = d.y; s->sun_dir[2] = d.z; s->sun_dir[3] = 0.0f;
     s->fill_dir[0] = 0.0f; s->fill_dir[1] = 1.0f; s->fill_dir[2] = 0.0f; s->fill_dir[3] = 0.0f;
     for (i = 0; i < 3; i++) {
-        s->sun_col[i]  = m_lerpf(c_white[i], c_orange[i], warm) * k;
-        s->ambient[i]  = m_lerpf(n_amb[i], d_amb[i], k);
-        s->fill_col[i] = m_lerpf(n_fill[i], d_fill[i], k);
-        v = m_lerpf(n_hor[i], d_hor[i], k) + tw_tint[i] * twil * 0.5f;
+        s->sun_col[i]  = m_lerpf(c_white[i], c_orange[i], warm) * sun_k;
+        s->ambient[i]  = m_lerpf(n_amb[i], d_amb[i], sky_k);
+        s->fill_col[i] = m_lerpf(n_fill[i], d_fill[i], sky_k);
+        v = m_lerpf(n_hor[i], d_hor[i], sky_k) + tw_tint[i] * twil * 0.5f;
         s->horizon[i]  = m_clampf(v, 0.0f, 1.0f);
-        s->zenith[i]   = m_lerpf(n_zen[i], d_zen[i], k);
+        s->zenith[i]   = m_lerpf(n_zen[i], d_zen[i], sky_k);
     }
     s->sun_col[3] = s->fill_col[3] = s->ambient[3] = 1.0f;
 
-    /* moon: opposite the sun, fades in once the sun is well below the horizon */
-    moon = m_smooth(0.05f, -0.25f, elev);
+    /* moon: always opposite the sun (a full moon), lights the land once the sun is low */
+    moon = m_smooth(-4.0f, -16.0f, e);
     s->moon_dir[0] = -d.x; s->moon_dir[1] = -d.y; s->moon_dir[2] = -d.z; s->moon_dir[3] = 0.0f;
     for (i = 0; i < 3; i++)
         s->moon_col[i] = c_moon[i] * moon;
@@ -179,8 +195,8 @@ static void sky_update(Sky *s, float hour)
 
     s->sun_vec[0] = d.x; s->sun_vec[1] = d.y; s->sun_vec[2] = d.z;
     s->sun_warm = warm;
-    s->sun_vis = m_smooth(-0.12f, 0.0f, elev);
-    s->moon_vis = moon;
+    s->sun_vis = m_smooth(-12.0f, -3.0f, e);             /* the disc is clipped at the horizon; this only fades the glow */
+    s->moon_vis = m_smooth(2.0f, -2.0f, e);
 }
 
 /* ------------------------------------------------------------------ */
@@ -194,7 +210,9 @@ static void sky_update(Sky *s, float hour)
  * rotation loaded, so the horizon follows both pitch and roll. */
 static void draw_sky_dome(const Sky *s, const float rot[16])
 {
-    static const float elev_deg[8] = { 0.0f, 5.0f, 10.0f, 20.0f, 30.0f, 45.0f, 60.0f, 90.0f };
+    /* the colour changes fast just above the horizon, so the horizon line stays crisp */
+    static const float elev_deg[8] = { 0.0f, 1.5f, 4.0f, 8.0f, 16.0f, 32.0f, 56.0f, 90.0f };
+    static const float tt[8]       = { 0.0f, 0.12f, 0.24f, 0.40f, 0.58f, 0.78f, 0.93f, 1.0f };
     float e0, e1, r0, r1, ya, yb, t0, t1, a0, a1, c0[3], c1[3];
     int i, j, k;
 
@@ -211,8 +229,8 @@ static void draw_sky_dome(const Sky *s, const float rot[16])
     for (j = 0; j < 7; j++) {
         e0 = elev_deg[j] * PI_F / 180.0f;
         e1 = elev_deg[j + 1] * PI_F / 180.0f;
-        t0 = m_clampf(elev_deg[j] / 40.0f, 0.0f, 1.0f);
-        t1 = m_clampf(elev_deg[j + 1] / 40.0f, 0.0f, 1.0f);
+        t0 = tt[j];
+        t1 = tt[j + 1];
         for (k = 0; k < 3; k++) {
             c0[k] = m_lerpf(s->horizon[k], s->zenith[k], t0);
             c1[k] = m_lerpf(s->horizon[k], s->zenith[k], t1);
@@ -233,15 +251,49 @@ static void draw_sky_dome(const Sky *s, const float rot[16])
     glEnd();
 }
 
-/* Stylised sky disc: soft halo plus a flat solid core. Drawn as a
- * camera-facing billboard far away; call with only the camera rotation loaded
- * in the modelview matrix and depth testing off. */
+/* One triangle of a sky disc, clipped against the horizon plane (y >= 0) so a disc
+ * sinks behind the horizon instead of showing below it. v = x,y,z,alpha per vertex. */
+static void emit_clipped(float v[3][4], const float col[3])
+{
+    float o[4][4], s;
+    int n = 0, i, k, pin, qin;
+    const float *p, *q;
+
+    for (i = 0; i < 3; i++) {
+        p = v[i];
+        q = v[(i + 1) % 3];
+        pin = p[1] >= 0.0f;
+        qin = q[1] >= 0.0f;
+        if (pin) {
+            for (k = 0; k < 4; k++) o[n][k] = p[k];
+            n++;
+        }
+        if (pin != qin) {
+            s = p[1] / (p[1] - q[1]);
+            for (k = 0; k < 4; k++) o[n][k] = p[k] + (q[k] - p[k]) * s;
+            o[n][1] = 0.0f;
+            n++;
+        }
+    }
+    if (n < 3)
+        return;
+    glBegin(GL_TRIANGLE_FAN);
+    for (i = 0; i < n; i++) {
+        glColor4f(col[0], col[1], col[2], o[i][3]);
+        glVertex3f(o[i][0], o[i][1], o[i][2]);
+    }
+    glEnd();
+}
+
+/* Stylised sky disc: soft halo plus a flat solid core, as a camera-facing billboard far
+ * away, clipped at the horizon. Call with only the camera rotation loaded in the
+ * modelview matrix and depth testing off. */
 static void draw_sky_disc(const float dir[3], float radius, const float col[3],
                           float alpha)
 {
-    Vec3 d, r, u, c, p;
-    float ang, rad;
-    int i;
+    Vec3 d, r, u, c, p0, p1;
+    float ang, rad, tri[3][4];
+    int i, k_pass;
 
     if (alpha <= 0.002f)
         return;
@@ -253,29 +305,20 @@ static void draw_sky_disc(const float dir[3], float radius, const float col[3],
     c = v3_scale(d, SKY_DIST);
     radius *= SKY_DIST;
 
-    /* halo: centre translucent, edge fully transparent */
-    glBegin(GL_TRIANGLE_FAN);
-    glColor4f(col[0], col[1], col[2], alpha * 0.40f);
-    glVertex3f(c.x, c.y, c.z);
-    glColor4f(col[0], col[1], col[2], 0.0f);
-    for (i = 0; i <= DISC_SEG; i++) {
-        ang = (float)i * 2.0f * PI_F / (float)DISC_SEG;
-        rad = radius * 4.5f;
-        p = v3_add(c, v3_add(v3_scale(r, m_cos(ang) * rad), v3_scale(u, m_sin(ang) * rad)));
-        glVertex3f(p.x, p.y, p.z);
+    /* halo (centre translucent, edge transparent), then the flat core */
+    for (k_pass = 0; k_pass < 2; k_pass++) {
+        rad = k_pass == 0 ? radius * 4.5f : radius;
+        for (i = 0; i < DISC_SEG; i++) {
+            ang = (float)i * 2.0f * PI_F / (float)DISC_SEG;
+            p0 = v3_add(c, v3_add(v3_scale(r, m_cos(ang) * rad), v3_scale(u, m_sin(ang) * rad)));
+            ang = (float)(i + 1) * 2.0f * PI_F / (float)DISC_SEG;
+            p1 = v3_add(c, v3_add(v3_scale(r, m_cos(ang) * rad), v3_scale(u, m_sin(ang) * rad)));
+            tri[0][0] = c.x;  tri[0][1] = c.y;  tri[0][2] = c.z;  tri[0][3] = k_pass == 0 ? alpha * 0.40f : alpha;
+            tri[1][0] = p0.x; tri[1][1] = p0.y; tri[1][2] = p0.z; tri[1][3] = k_pass == 0 ? 0.0f : alpha;
+            tri[2][0] = p1.x; tri[2][1] = p1.y; tri[2][2] = p1.z; tri[2][3] = k_pass == 0 ? 0.0f : alpha;
+            emit_clipped(tri, col);
+        }
     }
-    glEnd();
-
-    /* flat core */
-    glBegin(GL_TRIANGLE_FAN);
-    glColor4f(col[0], col[1], col[2], alpha);
-    glVertex3f(c.x, c.y, c.z);
-    for (i = 0; i <= DISC_SEG; i++) {
-        ang = (float)i * 2.0f * PI_F / (float)DISC_SEG;
-        p = v3_add(c, v3_add(v3_scale(r, m_cos(ang) * radius), v3_scale(u, m_sin(ang) * radius)));
-        glVertex3f(p.x, p.y, p.z);
-    }
-    glEnd();
 }
 
 static float disc_scale(float elev_y)
@@ -375,6 +418,7 @@ typedef struct Scene {
     Camera cam;
     Mesh ac_mesh;
     Mesh ac_gear;
+    Mesh ac_chute;
     Mesh runway;
     Terrain terrain;
 } Scene;
@@ -450,7 +494,7 @@ static void draw_hud(const App *app, const Scene *sc, const Report *rep,
               "ARROWS PITCH/ROLL  A/D RUDDER  W/S THR (W AGAIN >100%=AB)  B BRAKE  G GEAR  C CAMERA  R RESTART");
     y -= lsm;
     font_text(6.0f, y, sm, 0.9f, 0.9f, 0.9f,
-              "KEYPAD VIEWS: 1-9 AROUND  5 DEFAULT  0 TOP  . BELOW  + - ZOOM");
+              "P DRAG CHUTE   KEYPAD VIEWS: 1-9 AROUND  5 DEFAULT  0 TOP  . BELOW  + - ZOOM");
 
     hdg = (int)(m_atan2(a->fwd.x, -a->fwd.z) * 57.29578f + 0.5f);
     if (hdg < 0) hdg += 360;
@@ -459,6 +503,10 @@ static void draw_hud(const App *app, const Scene *sc, const Report *rep,
     SDL_snprintf(buf, sizeof(buf), "HDG %03d  THR %d%%  G %.1f  AOA %.1f  GEAR %s",
                  hdg, (int)(a->thrust_pct + 0.5f), a->g_load,
                  a->alpha * 57.2958f, a->gear_down ? "DOWN" : "UP");
+    if (a->chute) {
+        size_t n = strlen(buf);
+        SDL_snprintf(buf + n, sizeof(buf) - n, "  CHUTE");
+    }
     font_text(6.0f, y, bg, 0.7f, 1.0f, 0.7f, buf);
     y -= lbg;
     SDL_snprintf(buf, sizeof(buf), "SPD %d KMH  M %.2f  ALT %d M  AGL %d M  VS %.1f M/S",
@@ -484,6 +532,9 @@ static void draw_hud(const App *app, const Scene *sc, const Report *rep,
 
     if (sc->cam.mode == CAM_COCKPIT)
         text_center(w, (float)h * 0.5f - 4.0f * bg, bg, 0.8f, 1.0f, 0.8f, "+");
+
+    if (a->chute_refused)
+        text_center(w, (float)h * 0.40f, bg, 1.0f, 0.8f, 0.2f, "TOO FAST FOR THE DRAG CHUTE");
 
     if (a->crashed) {
         SDL_snprintf(buf, sizeof(buf), "CRASHED - %s", a->crash_reason);
@@ -512,7 +563,7 @@ static void render(const App *app, const Sky *sky, Scene *sc, const Report *rep,
     int tris;
 
     glViewport(0, 0, w, h);
-    glClearColor(sky->horizon[0], sky->horizon[1], sky->horizon[2], 1.0f);
+    glClearColor(sky->horizon[0] * 0.92f, sky->horizon[1] * 0.92f, sky->horizon[2] * 0.92f, 1.0f);
     glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
 
     glMatrixMode(GL_PROJECTION);
@@ -541,8 +592,8 @@ static void render(const App *app, const Sky *sky, Scene *sc, const Report *rep,
     glPolygonMode(GL_FRONT_AND_BACK, app->wire ? GL_LINE : GL_FILL);
 
     if (app->fog_on) {
-        fogc[0] = sky->horizon[0]; fogc[1] = sky->horizon[1];
-        fogc[2] = sky->horizon[2]; fogc[3] = 1.0f;
+        fogc[0] = sky->horizon[0] * 0.92f; fogc[1] = sky->horizon[1] * 0.92f;
+        fogc[2] = sky->horizon[2] * 0.92f; fogc[3] = 1.0f;
         glEnable(GL_FOG);
         glFogi(GL_FOG_MODE, GL_LINEAR);
         glFogf(GL_FOG_START, FOG_START);
@@ -583,6 +634,14 @@ static void render(const App *app, const Sky *sky, Scene *sc, const Report *rep,
             tris += sc->ac_gear.ntri;
         }
         draw_afterburner(&sc->ac);
+        if (sc->ac.chute_open > 0.01f) {
+            glTranslatef(0.0f, 0.45f, 6.1f);                 /* attachment point at the tail */
+            glScalef(sc->ac.chute_open, sc->ac.chute_open, sc->ac.chute_open);
+            glDisable(GL_CULL_FACE);
+            mesh_draw(&sc->ac_chute);
+            glEnable(GL_CULL_FACE);
+            tris += sc->ac_chute.ntri;
+        }
         glPopMatrix();
     }
 
@@ -614,13 +673,16 @@ static int load_required(const char *file, Mesh *m)
 }
 
 /* Returns 0 after showing a fatal error when a required model is missing. */
-static int load_aircraft_meshes(const AircraftDef *d, Mesh *body, Mesh *gear)
+static int load_aircraft_meshes(const AircraftDef *d, Mesh *body, Mesh *gear, Mesh *chute)
 {
     mesh_init(body);
     mesh_init(gear);
+    mesh_init(chute);
     if (!load_required(d->model_file, body))
         return 0;
     if (d->gear_file && !load_required(d->gear_file, gear))
+        return 0;
+    if (d->chute_file && !load_required(d->chute_file, chute))
         return 0;
     return 1;
 }
@@ -758,9 +820,10 @@ int main(int argc, char *argv[])
 
     font_init();
     assets_init(opt.data_dir);
-    if (!load_aircraft_meshes(&DEF_G91Y, &sc->ac_mesh, &sc->ac_gear)) {
+    if (!load_aircraft_meshes(&DEF_G91Y, &sc->ac_mesh, &sc->ac_gear, &sc->ac_chute)) {
         mesh_free(&sc->ac_mesh);
         mesh_free(&sc->ac_gear);
+        mesh_free(&sc->ac_chute);
         font_shutdown();
         plat_shutdown();
         return 1;
@@ -835,6 +898,8 @@ int main(int argc, char *argv[])
             if (JOY_AXIS_THROTTLE >= 0)
                 ctl.throttle_set = m_clampf((1.0f - in.joy_axis[JOY_AXIS_THROTTLE]) * 0.5f, 0.0f, 1.0f);
         }
+        if (in.pressed[KEY_P])
+            ctl.chute_toggle = 1;
         if (in.pressed[KEY_G] || in.joy_pressed[JOY_BTN_GEAR])
             ctl.gear_toggle = 1;
         /* W stops at 100 %; press it again to go on into the afterburner range (up to ~150 %) */
@@ -852,6 +917,7 @@ int main(int argc, char *argv[])
                 ctl.gear_toggle = 0;               /* consumed */
                 ctl.ab_request = 0;
                 ctl.ab_toggle = 0;
+                ctl.chute_toggle = 0;
                 if (app.tod_auto) app.hour += dt * 0.5f;
             }
             camera_update(&sc->cam, &sc->ac, dt);   /* also while paused: inspect the model */
@@ -889,6 +955,7 @@ int main(int argc, char *argv[])
 
     mesh_free(&sc->ac_mesh);
     mesh_free(&sc->ac_gear);
+    mesh_free(&sc->ac_chute);
     mesh_free(&sc->runway);
     terrain_free(&sc->terrain);
     font_shutdown();

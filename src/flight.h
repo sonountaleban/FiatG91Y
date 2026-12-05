@@ -16,6 +16,9 @@ typedef struct AircraftDef {
     const char *name;
     const char *model_file;        /* OBJ under data/ (required), e.g. "aircraft/g91y.obj" (nose -Z, +Y up, metres) */
     const char *gear_file;         /* OBJ drawn only while the gear is down, or NULL */
+    const char *chute_file;        /* OBJ of the drag chute (origin at the attachment point), or NULL */
+    float chute_cda;               /* drag area of the open chute, Cd x A in m^2 */
+    float chute_max_speed;         /* m/s: faster than this the chute cannot be deployed */
     /* mass / aerodynamics */
     float mass;                    /* kg, empty weight incl. pilot (fuel is added on top) */
     float fuel_cap;                /* kg of usable internal fuel */
@@ -57,6 +60,7 @@ typedef struct Controls {
     float throttle_set;            /* absolute 0..1, or < 0 for "not used" */
     int   ab_request;              /* edge: throttle key pressed again; past 100 % needs a fresh press */
     int   ab_toggle;               /* edge: jump between 100 % and full afterburner (joystick button) */
+    int   chute_toggle;            /* edge: deploy / jettison the drag chute */
     float brake;                   /* 0..1 */
     int   gear_toggle;             /* edge: 1 on the frame it was pressed */
 } Controls;
@@ -69,6 +73,9 @@ typedef struct Aircraft {
     int   thr_gate;                /* 1 while the throttle may continue past 100 % */
     float fuel;                    /* kg left */
     float payload;                 /* kg of external stores carried (none until stores exist) */
+    int   chute;                   /* drag chute deployed */
+    float chute_open;              /* 0..1 inflation */
+    int   chute_refused;           /* set for a moment when a deployment was refused (too fast) */
     int   rounds;                  /* cannon rounds left, all guns */
     float fuel_flow;               /* kg/s, both engines */
     int   flameout;                /* out of fuel: engines dead */

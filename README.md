@@ -35,6 +35,7 @@ hitting terrain crashes the aircraft; R restarts.
 | W / S | throttle up / down. W stops at 100 %; release and press W again to go on into the afterburner range, held it keeps increasing, release to hold e.g. 110 %. The HUD shows thrust in % of max dry, up to ~150 % |
 | B | wheel brakes (hold) |
 | G | landing gear + flaps (retracts only above 4 m) |
+| P | drag chute: deploy (below ~400 km/h, inflates in ~1.2 s), press again to jettison |
 | C | chase / cockpit camera |
 | Keypad 1-9 | camera around the aircraft: 8 front, 2 rear, 4 left, 6 right, 7/9 front corners, 1/3 rear corners; 5 = default chase |
 | Keypad 0 / . | camera from above / from below |
@@ -67,6 +68,18 @@ so the aircraft is noticeably less powerful than on a standard day. Change it wi
 world (ground height, solid objects), `flight.*` flight model + ground handling + crash tests,
 `aircraft_defs.c` aircraft data, `camera.*` chase/cockpit cameras, `font.*` bitmap text, `main.c` loop, sky, HUD.
 Conventions: +Y up, nose points to -Z, metres, body axes x right / y up / z back.
+
+## Takeoff and landing
+Rotation: from about 215 km/h the elevator beats the weight on the nosewheel, so full back stick rotates the nose
+(about 8 deg/s); rotating much earlier scrapes the tail. Lift-off is at about 230-245 km/h, which is what the wing
+loading needs (6.6 t on 18.1 m2 with flaps): about 770-820 m with dry thrust on a hot day at full fuel, about 650 m at
+120 % thrust and about 500 m in full afterburner (half fuel: shorter again). The drag chute shortens a landing roll
+from 252 km/h from about 690 m (wheel brakes only) to about 480 m.
+
+## Sky and time of day
+The sun follows a Sahel site (13 N, declination +16, solar noon 12:15): sunrise about 06:00, sunset about 18:30,
+a short tropical dusk (the sky still glows at 19:00, it is dark by about 19:30). The sun and moon discs are clipped
+at the horizon. The constants are at the top of `sky_update()` in `main.c`.
 
 ## Fuel
 Weights (Wikipedia): empty 4,000 kg (3,900 + pilot and his systems), max payload 1,814 kg, max takeoff weight 8,700 kg;

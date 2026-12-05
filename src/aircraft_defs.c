@@ -8,6 +8,9 @@ const AircraftDef DEF_G91Y = {
     "FIAT G.91Y",
     "aircraft/g91y.obj",
     "aircraft/g91y_gear.obj",
+    "aircraft/g91y_chute.obj",
+    6.0f,           /* drag chute Cd x A m^2 (about 0.3 g at 250 km/h) */
+    110.0f,         /* chute deployment speed limit m/s (about 400 km/h) */
     4000.0f,        /* empty 3,900 kg + pilot and equipment */
     2500.0f,        /* usable internal fuel kg: 3,200 L x 0.78 kg/L (figure from the user, not verified against a manual) */
     8700.0f,        /* maximum takeoff weight kg (overload) */

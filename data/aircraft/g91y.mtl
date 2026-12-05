@@ -23,3 +23,9 @@ Kd 0.060 0.060 0.060
 newmtl marking
 Kd 0.750 0.150 0.120
 
+newmtl chute_o
+Kd 0.850 0.450 0.120
+
+newmtl chute_w
+Kd 0.880 0.880 0.840
+
