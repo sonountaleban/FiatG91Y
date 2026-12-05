@@ -321,22 +321,18 @@ void aircraft_step(Aircraft *a, const Controls *c, float dt)
     a->throttle = m_clampf(a->throttle, 0.0f, thr_max);
     a->afterburner = a->throttle > 1.001f;
 
-    /* drag chute: only for the landing roll (on the ground and moving, below its speed
-     * limit); press again to jettison it at any time; it is lost if the aircraft is
-     * airborne again (touch-and-go, or a takeoff with the chute out) */
+    /* drag chute: a one-shot device for the landing roll. It can only be deployed on the
+     * ground, while moving and below its speed limit, and once out it stays out until
+     * the aircraft is restarted (R). */
     a->chute_refused = 0;
-    if (c->chute_toggle && d->chute_cda > 0.0f) {
-        if (a->chute)
-            a->chute = 0;
-        else if (!a->on_ground || v3_len(a->vel) < 2.0f)
+    if (c->chute_toggle && d->chute_cda > 0.0f && !a->chute) {
+        if (!a->on_ground || v3_len(a->vel) < 2.0f)
             a->chute_refused = 2;
         else if (v3_len(a->vel) > d->chute_max_speed)
             a->chute_refused = 1;
         else
             a->chute = 1;
     }
-    if (a->chute && a->agl > 3.0f)
-        a->chute = 0;
     if (a->chute) a->chute_open = m_clampf(a->chute_open + dt / 1.2f, 0.0f, 1.0f);
     else          a->chute_open = 0.0f;
 

@@ -41,7 +41,8 @@ typedef struct Sky {
     float sun_warm;       /* 0 = white-yellow, 1 = deep orange */
     float sun_vis;        /* sun disc opacity (0 below the horizon) */
     float moon_vis;       /* moon disc opacity */
-    float moon_halo;      /* moon halo opacity: faint in the orange dusk so the moon stays white */
+    float moon_halo;      /* moon halo opacity: faint in the orange dusk */
+    float moon_warm;      /* 0 = white-blue (high), 1 = yellow-orange (on the horizon) */
 } Sky;
 
 typedef struct Report {
@@ -199,6 +200,7 @@ static void sky_update(Sky *s, float hour)
     s->sun_vis = m_smooth(-12.0f, -3.0f, e);             /* the disc is clipped at the horizon; this only fades the glow */
     s->moon_vis = m_smooth(2.0f, -2.0f, e);
     s->moon_halo = m_smooth(-2.0f, -10.0f, e);
+    s->moon_warm = 1.0f - m_smooth(0.0f, 18.0f, -e);     /* the moon is the sun mirrored: elevation = -e */
 }
 
 /* ------------------------------------------------------------------ */
@@ -333,6 +335,8 @@ static void draw_celestials(const Sky *s)
     static const float sun_hi[3]  = { 1.00f, 0.95f, 0.72f };
     static const float sun_lo[3]  = { 1.00f, 0.50f, 0.18f };
     static const float moon_c[3]  = { 0.82f, 0.88f, 1.00f };
+    static const float moon_lo[3] = { 1.00f, 0.74f, 0.38f };
+    float mc[3];
     float sc[3], md[3];
     int i;
 
@@ -341,10 +345,11 @@ static void draw_celestials(const Sky *s)
     for (i = 0; i < 3; i++) {
         sc[i] = m_lerpf(sun_hi[i], sun_lo[i], s->sun_warm);
         md[i] = -s->sun_vec[i];
+        mc[i] = m_lerpf(moon_c[i], moon_lo[i], s->moon_warm);
     }
     /* both discs shrink as they climb: full size at the horizon, ~55% high up */
     draw_sky_disc(s->sun_vec, 0.042f * disc_scale(s->sun_vec[1]), sc, s->sun_vis, s->sun_vis);
-    draw_sky_disc(md, 0.030f * disc_scale(md[1]), moon_c, s->moon_vis, s->moon_halo);
+    draw_sky_disc(md, 0.030f * disc_scale(md[1]), mc, s->moon_vis, s->moon_halo);
     glDisable(GL_BLEND);
 }
 
@@ -496,7 +501,7 @@ static void draw_hud(const App *app, const Scene *sc, const Report *rep,
               "ARROWS PITCH/ROLL  A/D RUDDER  W/S THR (W AGAIN >100%=AB)  B BRAKE  G GEAR  C CAMERA  R RESTART");
     y -= lsm;
     font_text(6.0f, y, sm, 0.9f, 0.9f, 0.9f,
-              "P DRAG CHUTE   KEYPAD VIEWS: 1-9 AROUND  5 DEFAULT  0 TOP  . BELOW  + - ZOOM");
+              "P DRAG CHUTE (ONCE)   KEYPAD VIEWS: 1-9 AROUND  5 DEFAULT  0 TOP  . BELOW  + - ZOOM");
 
     hdg = (int)(m_atan2(a->fwd.x, -a->fwd.z) * 57.29578f + 0.5f);
     if (hdg < 0) hdg += 360;

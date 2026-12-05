@@ -35,7 +35,7 @@ hitting terrain crashes the aircraft; R restarts.
 | W / S | throttle up / down. W stops at 100 %; release and press W again to go on into the afterburner range, held it keeps increasing, release to hold e.g. 110 %. The HUD shows thrust in % of max dry, up to ~150 % |
 | B | wheel brakes (hold) |
 | G | landing gear + flaps (retracts only above 4 m) |
-| P | drag chute: deploy during the landing roll (on the ground, moving, below ~400 km/h; inflates in ~1.2 s); press again to jettison; lost automatically if you take off again |
+| P | drag chute, one shot: only on the ground, while moving, below ~400 km/h (inflates in ~1.2 s). It cannot be removed; R restarts |
 | C | chase / cockpit camera |
 | Keypad 1-9 | camera around the aircraft: 8 front, 2 rear, 4 left, 6 right, 7/9 front corners, 1/3 rear corners; 5 = default chase |
 | Keypad 0 / . | camera from above / from below |
@@ -79,7 +79,7 @@ from 252 km/h from about 690 m (wheel brakes only) to about 480 m.
 ## Sky and time of day
 The sun follows a Sahel site (13 N, declination +16, solar noon 12:15): sunrise about 06:00, sunset about 18:30,
 a short tropical dusk (the sky still glows at 19:00, it is dark by about 19:30). The sun and moon discs are clipped
-at the horizon. The constants are at the top of `sky_update()` in `main.c`.
+at the horizon; the moon turns yellow-orange when it is low. The constants are at the top of `sky_update()` in `main.c`.
 
 ## Fuel
 Weights (Wikipedia): empty 4,000 kg (3,900 + pilot and his systems), max payload 1,814 kg, max takeoff weight 8,700 kg;
@@ -103,3 +103,10 @@ nose towards -Z. A missing required file is a fatal error: the game shows a mess
 ## Adding an aircraft
 Export `data/aircraft/xxx.obj` (+ gear OBJ), add an `AircraftDef` in `aircraft_defs.c` (file names, mass, thrust, wing
 area, nozzles, gear and crash points), declare it in `flight.h`. Vehicles and buildings follow in step 4 via `world_point_solid()`.
+
+## Planned: external stores (step 4 notes)
+Four pylons (the model has them, empty), 1,814 kg total, 8,700 kg maximum takeoff weight. Intended store types,
+all data-driven (name, OBJ, mass, drag area, count) so more can be added like aircraft: Mk 82 (500 lb) and
+Mk 83 (1,000 lb) bombs, LAU-3 (2.75 in) and LAU-10 (5 in Zuni) rocket launchers, drop tanks. Each store adds its mass
+(already counted through `Aircraft.payload`), pylon/store drag, a lower g limit when heavy, and leaves the aircraft
+when released; the centre of gravity moves with the load then.
