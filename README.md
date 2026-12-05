@@ -79,7 +79,8 @@ from 252 km/h from about 690 m (wheel brakes only) to about 480 m.
 ## Sky and time of day
 The sun follows a Sahel site (13 N, declination +16, solar noon 12:15): sunrise about 06:00, sunset about 18:30,
 a short tropical dusk (the sky still glows at 19:00, it is dark by about 19:30). The sun and moon discs are clipped
-at the horizon; the moon turns yellow-orange when it is low. The constants are at the top of `sky_update()` in `main.c`.
+at the horizon; the moon turns yellow-orange when it is low. About 900 random stars (fixed pattern, a few bright ones, slightly
+coloured) fade in from dusk, are dimmer near the horizon and turn with the hour about the celestial pole. The constants are at the top of `sky_update()` in `main.c`.
 
 ## Fuel
 Weights (Wikipedia): empty 4,000 kg (3,900 + pilot and his systems), max payload 1,814 kg, max takeoff weight 8,700 kg;
