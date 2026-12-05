@@ -283,7 +283,9 @@ def write_mtl(path):
     with open(path, 'w') as f:
         f.write('# Fiat G.91Y materials (Kd is the flat colour used by the game)\n')
         for name, kd in MATS.items():
-            f.write('newmtl %s\nKd %.3f %.3f %.3f\n\n' % ((name,) + kd))
+            f.write('newmtl %s\nKd %.3f %.3f %.3f\n' % ((name,) + kd))
+            if name != list(MATS)[-1]:
+                f.write('\n')
 
 if __name__ == '__main__':
     out = sys.argv[1] if len(sys.argv) > 1 else os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'data', 'aircraft')

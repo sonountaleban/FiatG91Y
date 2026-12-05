@@ -41,6 +41,7 @@ typedef struct Sky {
     float sun_warm;       /* 0 = white-yellow, 1 = deep orange */
     float sun_vis;        /* sun disc opacity (0 below the horizon) */
     float moon_vis;       /* moon disc opacity */
+    float moon_halo;      /* moon halo opacity: faint in the orange dusk so the moon stays white */
 } Sky;
 
 typedef struct Report {
@@ -197,6 +198,7 @@ static void sky_update(Sky *s, float hour)
     s->sun_warm = warm;
     s->sun_vis = m_smooth(-12.0f, -3.0f, e);             /* the disc is clipped at the horizon; this only fades the glow */
     s->moon_vis = m_smooth(2.0f, -2.0f, e);
+    s->moon_halo = m_smooth(-2.0f, -10.0f, e);
 }
 
 /* ------------------------------------------------------------------ */
@@ -289,13 +291,13 @@ static void emit_clipped(float v[3][4], const float col[3])
  * away, clipped at the horizon. Call with only the camera rotation loaded in the
  * modelview matrix and depth testing off. */
 static void draw_sky_disc(const float dir[3], float radius, const float col[3],
-                          float alpha)
+                          float alpha, float halo)
 {
     Vec3 d, r, u, c, p0, p1;
     float ang, rad, tri[3][4];
     int i, k_pass;
 
-    if (alpha <= 0.002f)
+    if (alpha <= 0.002f && halo <= 0.002f)
         return;
     d = v3_norm(v3(dir[0], dir[1], dir[2]));
     r = v3_cross(d, v3(0.0f, 1.0f, 0.0f));
@@ -313,7 +315,7 @@ static void draw_sky_disc(const float dir[3], float radius, const float col[3],
             p0 = v3_add(c, v3_add(v3_scale(r, m_cos(ang) * rad), v3_scale(u, m_sin(ang) * rad)));
             ang = (float)(i + 1) * 2.0f * PI_F / (float)DISC_SEG;
             p1 = v3_add(c, v3_add(v3_scale(r, m_cos(ang) * rad), v3_scale(u, m_sin(ang) * rad)));
-            tri[0][0] = c.x;  tri[0][1] = c.y;  tri[0][2] = c.z;  tri[0][3] = k_pass == 0 ? alpha * 0.40f : alpha;
+            tri[0][0] = c.x;  tri[0][1] = c.y;  tri[0][2] = c.z;  tri[0][3] = k_pass == 0 ? halo * 0.40f : alpha;
             tri[1][0] = p0.x; tri[1][1] = p0.y; tri[1][2] = p0.z; tri[1][3] = k_pass == 0 ? 0.0f : alpha;
             tri[2][0] = p1.x; tri[2][1] = p1.y; tri[2][2] = p1.z; tri[2][3] = k_pass == 0 ? 0.0f : alpha;
             emit_clipped(tri, col);
@@ -341,8 +343,8 @@ static void draw_celestials(const Sky *s)
         md[i] = -s->sun_vec[i];
     }
     /* both discs shrink as they climb: full size at the horizon, ~55% high up */
-    draw_sky_disc(s->sun_vec, 0.042f * disc_scale(s->sun_vec[1]), sc, s->sun_vis);
-    draw_sky_disc(md, 0.030f * disc_scale(md[1]), moon_c, s->moon_vis);
+    draw_sky_disc(s->sun_vec, 0.042f * disc_scale(s->sun_vec[1]), sc, s->sun_vis, s->sun_vis);
+    draw_sky_disc(md, 0.030f * disc_scale(md[1]), moon_c, s->moon_vis, s->moon_halo);
     glDisable(GL_BLEND);
 }
 
@@ -534,7 +536,9 @@ static void draw_hud(const App *app, const Scene *sc, const Report *rep,
         text_center(w, (float)h * 0.5f - 4.0f * bg, bg, 0.8f, 1.0f, 0.8f, "+");
 
     if (a->chute_refused)
-        text_center(w, (float)h * 0.40f, bg, 1.0f, 0.8f, 0.2f, "TOO FAST FOR THE DRAG CHUTE");
+        text_center(w, (float)h * 0.40f, bg, 1.0f, 0.8f, 0.2f,
+                    a->chute_refused == 1 ? "TOO FAST FOR THE DRAG CHUTE"
+                                          : "DRAG CHUTE: ONLY ON THE GROUND, WHILE MOVING");
 
     if (a->crashed) {
         SDL_snprintf(buf, sizeof(buf), "CRASHED - %s", a->crash_reason);

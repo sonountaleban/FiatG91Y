@@ -35,7 +35,7 @@ hitting terrain crashes the aircraft; R restarts.
 | W / S | throttle up / down. W stops at 100 %; release and press W again to go on into the afterburner range, held it keeps increasing, release to hold e.g. 110 %. The HUD shows thrust in % of max dry, up to ~150 % |
 | B | wheel brakes (hold) |
 | G | landing gear + flaps (retracts only above 4 m) |
-| P | drag chute: deploy (below ~400 km/h, inflates in ~1.2 s), press again to jettison |
+| P | drag chute: deploy during the landing roll (on the ground, moving, below ~400 km/h; inflates in ~1.2 s); press again to jettison; lost automatically if you take off again |
 | C | chase / cockpit camera |
 | Keypad 1-9 | camera around the aircraft: 8 front, 2 rear, 4 left, 6 right, 7/9 front corners, 1/3 rear corners; 5 = default chase |
 | Keypad 0 / . | camera from above / from below |
