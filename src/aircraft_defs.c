@@ -9,7 +9,7 @@ const AircraftDef DEF_G91Y = {
     "aircraft/g91y.obj",
     "aircraft/g91y_gear.obj",
     4000.0f,        /* empty 3,900 kg + pilot and equipment */
-    1900.0f,        /* usable internal fuel kg (estimate - no published figure found) */
+    2500.0f,        /* usable internal fuel kg: 3,200 L x 0.78 kg/L (figure from the user, not verified against a manual) */
     8700.0f,        /* maximum takeoff weight kg (overload) */
     1814.0f,        /* maximum external payload kg */
     2, 125,         /* 2 x 30 mm DEFA cannons, 125 rounds each */

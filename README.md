@@ -71,8 +71,8 @@ Conventions: +Y up, nose points to -Z, metres, body axes x right / y up / z back
 ## Fuel
 Weights (Wikipedia): empty 4,000 kg (3,900 + pilot and his systems), max payload 1,814 kg, max takeoff weight 8,700 kg;
 the 2 x 30 mm DEFA cannons carry 125 rounds each (about 0.43 kg a round, counted in the mass; firing comes with the
-weapons step). Payload under the wings is 0 for now. Plus 1,900 kg of internal fuel (an estimate: no published figure was found, edit
-`fuel_cap` in `aircraft_defs.c`). Fuel flow follows thrust using J85-class specific consumption (1.24 lb/lbf/h dry,
+weapons step). Payload under the wings is 0 for now. Plus 2,500 kg of internal fuel (3,200 L at 0.78 kg/L; the capacity comes
+from a secondary source, edit `fuel_cap` in `aircraft_defs.c` if you find a better one). Fuel flow follows thrust using J85-class specific consumption (1.24 lb/lbf/h dry,
 2.13 with afterburner), with a higher idle flow, and falls with altitude along with the thrust. About 2,700 kg/h at
 100 %, 7,900 kg/h in full afterburner. The aircraft gets lighter as fuel burns; at zero fuel both engines flame out.
 The HUD shows fuel, flow and minutes left (amber under 25 %, red under 10 %). R refuels. The tanks have no
