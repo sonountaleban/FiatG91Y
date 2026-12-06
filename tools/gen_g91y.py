@@ -15,6 +15,7 @@ MATS = {            # name: Kd
     'glass':     (0.18, 0.30, 0.38),
     'dark':      (0.05, 0.05, 0.06),   # intake mouth, exhaust, black nose cone
     'metal':     (0.45, 0.45, 0.47),
+    'exhaust':   (0.20, 0.19, 0.18),   # inside of the nozzles
     'tyre':      (0.06, 0.06, 0.06),
     'marking':   (0.75, 0.15, 0.12),
     'chute_o':   (0.85, 0.45, 0.12),   # drag chute gores
@@ -132,36 +133,53 @@ def build_airframe():
     rings = [ellipse_ring(z, 0.5*(t+b), hw, 0.5*(t-b), 0.5*(t-b), N, power=2.0) for z, t, b, hw in cone]
     loft(o, rings, camo_split, cap0='dark', cap1=None)
     # --- fuselage proper, egg shaped; its flat front face at z -4.70 is the air intake mouth
-    st = [(-4.70, 0.52, -0.55, 0.47),
-          (-4.40, 0.58, -0.60, 0.53),
-          (-4.10, 0.66, -0.63, 0.62),
-          (-3.80, 0.70, -0.65, 0.65),
-          (-3.30, 0.73, -0.69, 0.67),
-          (-2.90, 0.77, -0.72, 0.70),
-          (-2.40, 0.83, -0.73, 0.70),
-          (-2.00, 0.88, -0.73, 0.70),
-          (-1.40, 0.85, -0.74, 0.69),
-          (-0.60, 0.83, -0.75, 0.67),
-          ( 0.20, 0.81, -0.75, 0.67),
-          ( 1.00, 0.77, -0.74, 0.69),
-          ( 1.90, 0.75, -0.68, 0.72),
-          ( 2.80, 0.71, -0.66, 0.71),
-          ( 3.40, 0.71, -0.57, 0.69),
-          ( 4.00, 0.67, -0.45, 0.64),
-          ( 4.60, 0.66, -0.34, 0.58),
-          ( 5.15, 0.62, -0.19, 0.50)]
-    rings = [ellipse_ring(z, YW, hw, t - YW, YW - b, N, power=2.0, power_b=3.4) for z, t, b, hw in st]
-    loft(o, rings, camo_split, cap0='dark', cap1='dark')
-    # --- upper tail cone over the nozzles
-    tc = [(4.90, 0.40, 0.46, 0.26), (5.30, 0.42, 0.36, 0.20), (5.55, 0.44, 0.30, 0.19)]
-    rings = [ellipse_ring(z, cy, hw, hh, hh, 12, power=2.2) for z, cy, hw, hh in tc]
+    st = [(-4.70, 0.52, -0.55, 0.47, 2.0),
+          (-4.40, 0.58, -0.60, 0.53, 2.0),
+          (-4.10, 0.66, -0.63, 0.62, 2.0),
+          (-3.80, 0.70, -0.65, 0.65, 2.0),
+          (-3.30, 0.73, -0.69, 0.67, 2.0),
+          (-2.90, 0.78, -0.72, 0.70, 1.9),
+          (-2.40, 0.93, -0.73, 0.70, 1.7),      # canopy fairing: slopes down to the spine
+          (-2.00, 0.93, -0.73, 0.70, 1.7),
+          (-1.60, 0.90, -0.74, 0.69, 1.7),
+          (-1.20, 0.87, -0.74, 0.68, 1.8),
+          (-0.80, 0.85, -0.75, 0.67, 1.9),
+          (-0.40, 0.83, -0.75, 0.67, 2.0),
+          ( 0.20, 0.81, -0.75, 0.67, 2.0),
+          ( 1.00, 0.77, -0.74, 0.69, 2.0),
+          ( 1.90, 0.75, -0.68, 0.72, 2.0),
+          ( 2.80, 0.71, -0.66, 0.71, 2.0),
+          ( 3.40, 0.71, -0.57, 0.69, 2.0),
+          ( 4.00, 0.67, -0.45, 0.64, 2.0),
+          ( 4.60, 0.66, -0.34, 0.58, 2.0),
+          ( 5.00, 0.66, -0.26, 0.53, 2.0),
+          ( 5.25, 0.66, -0.25, 0.51, 2.0)]
+    rings = [ellipse_ring(z, YW, hw, t - YW, YW - b, N, power=pt, power_b=3.4) for z, t, b, hw, pt in st]
+    loft(o, rings, camo_split, cap0='dark', cap1='metal')
+    # --- flat block over the nozzles (tailplane root / fin base), ends 0.3 m behind the rear face
+    tc = [(5.05, 0.47, 0.46, 0.22), (5.30, 0.47, 0.36, 0.21), (5.55, 0.47, 0.33, 0.21)]
+    rings = [ellipse_ring(z, cy, hw, hh, hh, 12, power=4.0) for z, cy, hw, hh in tc]
     loft(o, rings, uniform('camo_top'), cap1='metal')
-    # --- twin exhaust nozzles (two J85 side by side), each with a dark exit
+    # --- twin exhaust nozzles (two J85 side by side): short pipes on the rear face with a rim
+    # and a recessed, dark-grey interior
     for sgn in (-1, 1):
-        nz = [ellipse_ring(5.05, -0.02, 0.26, 0.26, 0.26, 12, cx=sgn*0.31),
-              ellipse_ring(5.20, -0.02, 0.27, 0.27, 0.27, 12, cx=sgn*0.31),
-              ellipse_ring(5.35, -0.02, 0.25, 0.25, 0.25, 12, cx=sgn*0.31)]
-        loft(o, nz, uniform('metal'), cap1='dark')
+        cx, cyn = sgn*0.27, -0.01
+        A = ellipse_ring(5.22, cyn, 0.25, 0.25, 0.25, 12, cx=cx)
+        B = ellipse_ring(5.38, cyn, 0.25, 0.25, 0.25, 12, cx=cx)
+        C = ellipse_ring(5.38, cyn, 0.19, 0.19, 0.19, 12, cx=cx)
+        D = ellipse_ring(5.28, cyn, 0.19, 0.19, 0.19, 12, cx=cx)
+        loft(o, [A, B], uniform('metal'))
+        for i in range(12):                                      # rim (faces rearwards)
+            j = (i + 1) % 12
+            o.quad('metal', B[i], B[j], C[j], C[i], (cx, cyn, 4.0))
+        for i in range(12):                                      # inner wall (faces the axis)
+            j = (i + 1) % 12
+            q = (C[i], C[j], D[j], D[i])
+            c = centroid(list(q))
+            far = (c[0] + 2.0*(c[0] - cx), c[1] + 2.0*(c[1] - cyn), c[2])
+            o.quad('exhaust', q[0], q[1], q[2], q[3], far)
+        for i in range(12):                                      # recessed floor
+            o.tri('exhaust', D[i], D[(i+1) % 12], (cx, cyn, 5.28), (cx, cyn, 4.0))
 
     # --- canopy glass: (z, base y, half width, height); the base is sunk into the fuselage
     cn = [(-4.30, 0.42, 0.26, 0.26), (-3.90, 0.48, 0.38, 0.41), (-3.50, 0.52, 0.41, 0.50),

@@ -17,6 +17,9 @@ Kd 0.050 0.050 0.060
 newmtl metal
 Kd 0.450 0.450 0.470
 
+newmtl exhaust
+Kd 0.200 0.190 0.180
+
 newmtl tyre
 Kd 0.060 0.060 0.060
 
