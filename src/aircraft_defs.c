@@ -23,9 +23,9 @@ const AircraftDef DEF_G91Y = {
     24240.0f,       /* dry thrust N: 2 x J85-GE-13A 12.12 kN */
     36300.0f,       /* afterburner thrust N: 2 x 18.15 kN */
     2,
-    {   {-0.26f, 0.05f, 6.17f },       /* left nozzle exit */
-        { 0.26f, 0.05f, 6.17f } },     /* right nozzle exit */
-    0.23f,          /* nozzle radius */
+    {   {-0.30f, 0.30f, 6.20f },       /* left nozzle exit */
+        { 0.30f, 0.30f, 6.20f } },     /* right nozzle exit */
+    0.25f,          /* nozzle radius */
     4.0f,           /* cl_alpha */
     0.26f,          /* alpha_stall (15 deg) */
     0.022f, 0.075f, /* cd0, induced drag factor */

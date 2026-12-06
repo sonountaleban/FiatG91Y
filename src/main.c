@@ -979,8 +979,8 @@ int main(int argc, char *argv[])
         if (in.pressed[KEY_KP9]) camera_set_view(&sc->cam, 135.0f, 14.0f);
         if (in.pressed[KEY_KP1]) camera_set_view(&sc->cam, -45.0f, 14.0f);
         if (in.pressed[KEY_KP3]) camera_set_view(&sc->cam, 45.0f, 14.0f);
-        if (in.pressed[KEY_KP0]) camera_set_view(&sc->cam, 0.0f, 80.0f);
-        if (in.pressed[KEY_KP_PERIOD]) camera_set_view(&sc->cam, 0.0f, -50.0f);
+        if (in.pressed[KEY_KP0]) camera_set_view(&sc->cam, 0.0f, 89.0f);
+        if (in.pressed[KEY_KP_PERIOD]) camera_set_view(&sc->cam, 0.0f, -89.0f);
         if (in.down[KEY_KP_PLUS])  camera_zoom(&sc->cam, 1.0f - 1.2f * dtf);
         if (in.down[KEY_KP_MINUS]) camera_zoom(&sc->cam, 1.0f + 1.2f * dtf);
 

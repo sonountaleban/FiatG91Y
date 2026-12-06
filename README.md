@@ -94,7 +94,7 @@ The HUD shows fuel, flow and minutes left (amber under 25 %, red under 10 %). R 
 influence on the centre of gravity yet.
 
 ## Models (Wavefront OBJ, editable in Blender)
-Everything except terrain lives in `data/` as OBJ + MTL files: `data/aircraft/g91y.obj` (airframe, 954 triangles),
+Everything except terrain lives in `data/` as OBJ + MTL files: `data/aircraft/g91y.obj` (airframe, 1092 triangles),
 `g91y_gear.obj` (drawn only with the gear down) and `g91y.mtl` (flat colours from `Kd`). The airframe has the single round nose-chin air intake, twin nozzles and four empty underwing pylons; stores come later. The loader fan-triangulates
 polygons, accepts `v`, `v/vt`, `v//vn`, `v/vt/vn` and negative indices, keeps UVs for later texturing and recomputes
 face normals (flat shading), so faces must be counter-clockwise seen from outside.

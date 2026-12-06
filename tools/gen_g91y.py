@@ -5,8 +5,7 @@ The OBJ files are the source of truth once generated: open them in Blender, edit
 export again (Forward -Z, Up Y, Write Materials). This script only exists to give
 a detailed starting model. Run:  python3 tools/gen_g91y.py [outdir]
 
-Axes: +Y up, nose toward -Z, metres. Length ~11.65 m, span 9.0 m, height 4.4 m
-(gear down), as the real Fiat G.91Y."""
+Axes: +Y up, nose toward -Z, metres. Length ~11.7 m, span 9.0 m, as the real Fiat G.91Y."""
 import math, sys, os
 
 MATS = {            # name: Kd
@@ -97,72 +96,81 @@ def ellipse_ring(z, cy, hw, ht, hb, n, cx=0.0, power=2.0):
     return pts
 
 def camo_split(fc, c):
-    if fc[2] < -4.35:
-        return 'dark'                    # black nose cone
+    if fc[2] < -4.75:
+        return 'dark'                    # black nose cone (radome)
     d = fc[1] - c[1]
-    if d > 0.18: return 'camo_top'
-    if d < -0.22: return 'belly'
+    if d > 0.25: return 'camo_top'
+    if d < -0.30: return 'belly'
     return 'camo_side'
 
 def uniform(mat):
     return lambda fc, c: mat
 
+def lerp(a, b, f):
+    return a + (b - a) * f
+
 def build_airframe():
+    """Proportions measured from the reference drawings (side, top, bottom, front, rear):
+    length ~11.8 m with probe, span 9.0 m, wing LE sweep ~37 deg, tailplane span 3.85 m,
+    fin top 2.6 m above the fuselage axis, twin nozzles 0.5 m diameter at +-0.30 m."""
     o = Obj()
     N = 16
-    # --- fuselage: (z, cy, half width, half height up, half height down)
-    st = [(-5.15, -0.12, 0.05, 0.05, 0.05),
-          (-4.95, -0.12, 0.22, 0.24, 0.24),
-          (-4.50, -0.10, 0.38, 0.40, 0.40),
-          (-3.80, -0.06, 0.52, 0.55, 0.54),
-          (-3.00, -0.02, 0.62, 0.66, 0.62),
-          (-2.00,  0.00, 0.70, 0.72, 0.66),
-          (-0.90,  0.00, 0.74, 0.74, 0.68),
-          ( 0.30,  0.00, 0.74, 0.72, 0.68),
-          ( 1.60,  0.00, 0.72, 0.68, 0.66),
-          ( 2.80,  0.02, 0.68, 0.62, 0.62),
-          ( 4.00,  0.04, 0.62, 0.56, 0.56),
-          ( 5.10,  0.05, 0.56, 0.50, 0.50),
-          ( 5.90,  0.05, 0.52, 0.46, 0.46)]
-    rings = [ellipse_ring(z, cy, hw, ht, hb, N, power=2.3) for z, cy, hw, ht, hb in st]
+    # --- fuselage: (z, top y, bottom y, half width); axis y = 0 at mid fuselage
+    st = [(-5.25,  0.10,  0.00, 0.05),
+          (-5.05,  0.22, -0.14, 0.15),
+          (-4.66,  0.35, -0.28, 0.28),
+          (-4.20,  0.46, -0.42, 0.40),
+          (-3.60,  0.64, -0.56, 0.50),
+          (-3.05,  0.75, -0.66, 0.58),
+          (-2.50,  0.80, -0.74, 0.64),
+          (-1.80,  0.82, -0.78, 0.68),
+          (-0.60,  0.80, -0.78, 0.72),
+          ( 1.00,  0.78, -0.78, 0.72),
+          ( 2.70,  0.76, -0.76, 0.68),
+          ( 3.80,  0.70, -0.65, 0.62),
+          ( 4.80,  0.66, -0.45, 0.60),
+          ( 5.50,  0.62, -0.15, 0.58),
+          ( 5.90,  0.60,  0.05, 0.56)]
+    rings = [ellipse_ring(z, 0.5*(t+b), hw, 0.5*(t-b), 0.5*(t-b), N, power=2.3) for z, t, b, hw in st]
     loft(o, rings, camo_split, cap0=None, cap1='metal')
     # twin exhaust nozzles (two J85 side by side), each with a dark exit
     for sgn in (-1, 1):
-        nz = [ellipse_ring(5.60, 0.05, 0.25, 0.25, 0.25, 12, cx=sgn*0.26),
-              ellipse_ring(5.90, 0.05, 0.26, 0.26, 0.26, 12, cx=sgn*0.26),
-              ellipse_ring(6.17, 0.05, 0.23, 0.23, 0.23, 12, cx=sgn*0.26)]
+        nz = [ellipse_ring(5.60, 0.30, 0.27, 0.27, 0.27, 12, cx=sgn*0.30),
+              ellipse_ring(5.95, 0.30, 0.28, 0.28, 0.28, 12, cx=sgn*0.30),
+              ellipse_ring(6.20, 0.30, 0.25, 0.25, 0.25, 12, cx=sgn*0.30)]
         loft(o, nz, uniform('metal'), cap1='dark')
     # nose probe (pitot boom)
     pr = []
-    for z, r in ((-5.15, 0.035), (-5.50, 0.012)):
-        pr.append([(r, -0.12, z), (0, -0.12 + r, z), (-r, -0.12, z), (0, -0.12 - r, z)])
+    for z, r in ((-5.25, 0.035), (-5.62, 0.012)):
+        pr.append([(r, 0.05, z), (0, 0.05 + r, z), (-r, 0.05, z), (0, 0.05 - r, z)])
     loft(o, pr, uniform('metal'))
 
-    # --- canopy: half-ellipse rings, flat bottom
-    cn = [(-3.05, 0.04, 0.10), (-2.65, 0.36, 0.30), (-1.90, 0.50, 0.48), (-1.00, 0.48, 0.44), (-0.40, 0.30, 0.20)]
+    # --- canopy: long low blister, (z, base y, half width, height); base sunk into the fuselage
+    cn = [(-4.05, 0.38, 0.14, 0.22), (-3.60, 0.46, 0.32, 0.38), (-3.00, 0.56, 0.42, 0.43),
+          (-2.30, 0.62, 0.42, 0.36), (-1.60, 0.64, 0.34, 0.26), (-1.10, 0.64, 0.20, 0.17)]
     rings = []
-    for z, hw, ht in cn:
+    for z, base, hw, ht in cn:
         ring = []
         for i in range(9):                       # left base -> over the top -> right base
             t = math.pi * i / 8.0
-            ring.append((-hw*math.cos(t), 0.52 + ht*math.sin(t), z))
-        ring.append((hw*0.7, 0.52, z)); ring.append((-hw*0.7, 0.52, z))
-        # the last two points close the base; keep the ring convex-ish
+            ring.append((-hw*math.cos(t), base + ht*math.sin(t), z))
+        ring.append((hw*0.7, base, z)); ring.append((-hw*0.7, base, z))
         rings.append(ring)
     loft(o, rings, uniform('glass'), cap0='glass', cap1='camo_top')
 
     # --- single large circular air intake under the nose (feeds both engines through a duct)
-    sc = [(-4.50, -0.45, 0.33, 0.33), (-4.00, -0.47, 0.36, 0.34), (-3.20, -0.50, 0.34, 0.30),
-          (-2.40, -0.55, 0.28, 0.22), (-1.60, -0.60, 0.20, 0.12)]
+    sc = [(-4.45, -0.46, 0.31, 0.31), (-3.95, -0.48, 0.34, 0.32), (-3.20, -0.52, 0.34, 0.30),
+          (-2.40, -0.58, 0.30, 0.24), (-1.60, -0.62, 0.22, 0.14)]
     rr = [ellipse_ring(z, cy, hw, hh, hh, 14) for z, cy, hw, hh in sc]
     loft(o, rr, uniform('camo_side'), cap0='dark', cap1='camo_side')
 
-    # --- dorsal spine from the canopy to the fin
-    sp = [(-0.40, 0.66, 0.25, 0.10), (1.20, 0.65, 0.22, 0.10), (3.30, 0.60, 0.15, 0.08)]
+    # --- dorsal spine from the canopy to the fin root
+    sp = [(-1.00, 0.76, 0.26, 0.05), (1.00, 0.78, 0.24, 0.06), (2.60, 0.76, 0.16, 0.08), (3.80, 0.72, 0.08, 0.12)]
     rr = [ellipse_ring(z, cy, hw, hh, hh, 10) for z, cy, hw, hh in sp]
     loft(o, rr, uniform('camo_top'), cap0='camo_top', cap1='camo_top')
 
-    # --- wings (per side): root, kink, tip; section = LE, upper, TE, lower
+    # --- wings (per side): root and tip, straight leading edge (~37 deg), slight anhedral
+    # section = LE, upper, TE, lower
     def wing_section(x, y, zle, chord, thick):
         return [(x, y, zle),
                 (x, y + thick*0.55, zle + chord*0.35),
@@ -170,38 +178,41 @@ def build_airframe():
                 (x, y - thick*0.45, zle + chord*0.35)]
     def wing_matf(fc, c):
         return 'camo_top' if fc[1] > c[1] + 0.005 else 'belly'
+    XR, XT = 0.55, 4.50
+    W = ((-1.05, 3.65, -0.56, 0.40), (1.90, 1.40, -0.60, 0.14))    # root / tip: LE z, chord, y, thickness
+    def wing_at(x):
+        f = (x - XR) / (XT - XR)
+        return (lerp(W[0][0], W[1][0], f), lerp(W[0][1], W[1][1], f),
+                lerp(W[0][2], W[1][2], f), lerp(W[0][3], W[1][3], f))
     for sgn in (-1, 1):
-        secs = [wing_section(sgn*0.55, -0.30, -0.10, 3.30, 0.36),
-                wing_section(sgn*2.40, -0.26, 0.95, 2.05, 0.22),
-                wing_section(sgn*4.50, -0.20, 2.00, 1.00, 0.12)]
+        secs = []
+        for x in (XR, 2.5, XT):
+            zle, ch, y, th = wing_at(x)
+            secs.append(wing_section(sgn*x, y, zle, ch, th))
         loft(o, secs, wing_matf, cap0=None, cap1='camo_side')
-        # two underwing hardpoints per wing (4 in all): x = 2.2 m and 3.1 m from the centreline
-        for hx_, ln in ((2.2, 1.5), (3.1, 1.2)):
+        # two underwing hardpoints per wing (4 in all): x = 2.1 m and 3.2 m from the centreline
+        for hx_, ln in ((2.1, 1.5), (3.2, 1.1)):
             x = sgn * hx_
-            f = (hx_ - 0.55) / (4.50 - 0.55)               # position along the wing
-            zle = -0.10 + (2.00 + 0.10) * f
-            chord = 3.30 + (1.00 - 3.30) * f
-            ybot = -0.30 + 0.10 * f - (0.36 + (0.12 - 0.36) * f) * 0.45
+            zle, chord, y, th = wing_at(hx_)
+            ybot = y - th * 0.45
             z0 = zle + chord * 0.15
             pyl = [[(x+0.05, ybot + 0.08, z0), (x+0.05, ybot + 0.08, z0 + ln), (x-0.05, ybot + 0.08, z0 + ln), (x-0.05, ybot + 0.08, z0)],
                    [(x+0.05, ybot - 0.22, z0 + 0.1), (x+0.05, ybot - 0.22, z0 + ln - 0.2), (x-0.05, ybot - 0.22, z0 + ln - 0.2), (x-0.05, ybot - 0.22, z0 + 0.1)]]
             loft(o, pyl, uniform('metal'), cap0='metal', cap1='metal')
 
-    # --- tailplane (slab), mounted low on the rear fuselage
+    # --- tailplane (slab), high on the rear fuselage, swept ~32 deg, span 3.85 m
     for sgn in (-1, 1):
-        secs = [wing_section(sgn*0.40, 0.22, 4.30, 1.70, 0.12),
-                wing_section(sgn*1.65, 0.16, 5.30, 0.90, 0.07)]
+        secs = [wing_section(sgn*0.45, 0.40, 4.35, 1.45, 0.12),
+                wing_section(sgn*1.92, 0.36, 5.45, 0.65, 0.05)]
         loft(o, secs, wing_matf, cap0=None, cap1='camo_side')
 
-    # --- fin: sections are (x thickness) rings in the xz plane, stacked in y
+    # --- fin: sections are (x thickness) rings in the xz plane, stacked in y; LE sweep ~46 deg
     def fin_section(y, zle, chord, thick):
         return [(0, y, zle), (thick, y, zle + chord*0.4), (0, y, zle + chord), (-thick, y, zle + chord*0.4)]
-    fin = [fin_section(0.35, 2.60, 3.50, 0.09),
-           fin_section(1.60, 3.90, 2.10, 0.065),
-           fin_section(3.00, 5.10, 1.00, 0.04)]
+    fin = [fin_section(0.45, 3.55, 2.40, 0.09),
+           fin_section(1.55, 4.65, 1.43, 0.065),
+           fin_section(2.60, 5.75, 0.55, 0.04)]
     loft(o, fin, uniform('camo_top'), cap1='camo_top')
-    # rudder trim stripe near the top (marking) as a thin slab
-    # (kept separate so it can be recoloured / replaced by a texture later)
     return o
 
 def cylinder(o, c, r, w, axis, n, mat):
