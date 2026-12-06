@@ -23,9 +23,9 @@ const AircraftDef DEF_G91Y = {
     24240.0f,       /* dry thrust N: 2 x J85-GE-13A 12.12 kN */
     36300.0f,       /* afterburner thrust N: 2 x 18.15 kN */
     2,
-    {   {-0.30f, 0.30f, 6.20f },       /* left nozzle exit */
-        { 0.30f, 0.30f, 6.20f } },     /* right nozzle exit */
-    0.25f,          /* nozzle radius */
+    {   {-0.31f, -0.07f, 5.80f },       /* left nozzle exit */
+        { 0.31f, -0.07f, 5.80f } },     /* right nozzle exit */
+    0.26f,          /* nozzle radius */
     4.0f,           /* cl_alpha */
     0.26f,          /* alpha_stall (15 deg) */
     0.022f, 0.075f, /* cd0, induced drag factor */
@@ -39,17 +39,17 @@ const AircraftDef DEF_G91Y = {
     0.35f,          /* yaw rate rad/s */
     7.0f,           /* g limit */
     3,
-    {   { 0.00f, -1.55f, -3.40f },     /* nose wheel */
-        {-1.35f, -1.55f,  0.70f },     /* left main */
-        { 1.35f, -1.55f,  0.70f } },   /* right main */
+    {   { 0.00f, -1.55f, -2.72f },     /* nose wheel */
+        {-1.38f, -1.55f,  0.72f },     /* left main */
+        { 1.38f, -1.55f,  0.72f } },   /* right main */
     9,
-    {   { 0.00f, -0.10f, -5.40f },     /* nose tip */
-        {-4.50f, -0.20f,  2.60f },     /* left wing tip */
-        { 4.50f, -0.20f,  2.60f },     /* right wing tip */
-        { 0.00f,  0.40f,  6.20f },     /* tail end */
-        { 0.00f, -0.45f,  5.20f },     /* aft belly (tail strike) */
-        { 0.00f, -0.70f, -2.50f },     /* forward belly */
-        { 0.00f, -0.65f,  1.50f },     /* mid belly */
-        { 0.00f,  3.00f,  6.10f },     /* fin top */
+    {   { 0.00f,  0.15f, -5.30f },     /* nose tip */
+        {-4.50f, -0.43f,  2.80f },     /* left wing tip */
+        { 4.50f, -0.43f,  2.80f },     /* right wing tip */
+        { 0.00f,  0.35f,  6.00f },     /* tail end */
+        { 0.00f, -0.35f,  5.20f },     /* aft belly (tail strike) */
+        { 0.00f, -0.77f, -2.50f },     /* forward belly */
+        { 0.00f, -0.79f,  1.50f },     /* mid belly */
+        { 0.00f,  2.58f,  6.05f },     /* fin top */
         { 0.00f,  0.40f,  0.00f } }    /* canopy area (unused slot padding) */
 };
