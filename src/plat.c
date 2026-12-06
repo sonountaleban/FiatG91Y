@@ -91,6 +91,7 @@ static int key_from_scancode(int sc)
     case SDL_SCANCODE_LEFTBRACKET:  return KEY_LBRACKET;
     case SDL_SCANCODE_RIGHTBRACKET: return KEY_RBRACKET;
     case SDL_SCANCODE_P:            return KEY_P;
+    case SDL_SCANCODE_F:            return KEY_F;
     case SDL_SCANCODE_KP_0:         return KEY_KP0;
     case SDL_SCANCODE_KP_1:         return KEY_KP1;
     case SDL_SCANCODE_KP_2:         return KEY_KP2;

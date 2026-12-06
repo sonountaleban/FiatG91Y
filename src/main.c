@@ -592,7 +592,7 @@ static void draw_hud(const App *app, const Scene *sc, const Report *rep,
               "ARROWS PITCH/ROLL  A/D RUDDER  W/S THR (W AGAIN >100%=AB)  B BRAKE  G GEAR  C CAMERA  R RESTART");
     y -= lsm;
     font_text(6.0f, y, sm, 0.9f, 0.9f, 0.9f,
-              "P DRAG CHUTE (ONCE)   KEYPAD VIEWS: 1-9 AROUND  5 DEFAULT  0 TOP  . BELOW  + - ZOOM");
+              "F FLAPS  P DRAG CHUTE (ONCE)   KEYPAD VIEWS: 1-9 AROUND  5 DEFAULT  0 TOP  . BELOW  + - ZOOM");
 
     hdg = (int)(m_atan2(a->fwd.x, -a->fwd.z) * 57.29578f + 0.5f);
     if (hdg < 0) hdg += 360;
@@ -601,6 +601,10 @@ static void draw_hud(const App *app, const Scene *sc, const Report *rep,
     SDL_snprintf(buf, sizeof(buf), "HDG %03d  THR %d%%  G %.1f  AOA %.1f  GEAR %s",
                  hdg, (int)(a->thrust_pct + 0.5f), a->g_load,
                  a->alpha * 57.2958f, a->gear_down ? "DOWN" : "UP");
+    if (a->flap_pos > 0.01f) {
+        size_t n = strlen(buf);
+        SDL_snprintf(buf + n, sizeof(buf) - n, "  FLAPS %d", (int)(a->flap_pos * a->def->flap_deg + 0.5f));
+    }
     if (a->chute) {
         size_t n = strlen(buf);
         SDL_snprintf(buf + n, sizeof(buf) - n, "  CHUTE");
@@ -631,6 +635,9 @@ static void draw_hud(const App *app, const Scene *sc, const Report *rep,
     if (sc->cam.mode == CAM_COCKPIT)
         text_center(w, (float)h * 0.5f - 4.0f * bg, bg, 0.8f, 1.0f, 0.8f, "+");
 
+    if (a->flap_msg)
+        text_center(w, (float)h * 0.34f, bg, 1.0f, 0.8f, 0.2f,
+                    a->flap_msg == 1 ? "TOO FAST TO LOWER THE FLAPS" : "FLAPS OVER-SPEED - BLOWN BACK");
     if (a->chute_refused)
         text_center(w, (float)h * 0.40f, bg, 1.0f, 0.8f, 0.2f,
                     a->chute_refused == 1 ? "TOO FAST FOR THE DRAG CHUTE"
@@ -1001,6 +1008,8 @@ int main(int argc, char *argv[])
         }
         if (in.pressed[KEY_P])
             ctl.chute_toggle = 1;
+        if (in.pressed[KEY_F])
+            ctl.flap_toggle = 1;
         if (in.pressed[KEY_G] || in.joy_pressed[JOY_BTN_GEAR])
             ctl.gear_toggle = 1;
         /* W stops at 100 %; press it again to go on into the afterburner range (up to ~150 %) */
@@ -1019,6 +1028,7 @@ int main(int argc, char *argv[])
                 ctl.ab_request = 0;
                 ctl.ab_toggle = 0;
                 ctl.chute_toggle = 0;
+                ctl.flap_toggle = 0;
                 if (app.tod_auto) app.hour += dt * 0.5f;
             }
             camera_update(&sc->cam, &sc->ac, dt);   /* also while paused: inspect the model */

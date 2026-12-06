@@ -34,7 +34,8 @@ hitting terrain crashes the aircraft; R restarts.
 | A / D | rudder (nosewheel steering on the ground) |
 | W / S | throttle up / down. W stops at 100 %; release and press W again to go on into the afterburner range, held it keeps increasing, release to hold e.g. 110 %. The HUD shows thrust in % of max dry, up to ~150 % |
 | B | wheel brakes (hold) |
-| G | landing gear + flaps (retracts only above 4 m) |
+| G | landing gear (retracts only above 4 m) |
+| F | flaps: one position, 40 deg, takes ~4 s; cannot be lowered above ~370 km/h and is blown back in above ~415 km/h. They are out at the start (takeoff setting) |
 | P | drag chute, one shot: only on the ground, while moving, below ~400 km/h (inflates in ~1.2 s). It cannot be removed; R restarts |
 | C | chase / cockpit camera |
 | Keypad 1-9 | camera around the aircraft: 8 front, 2 rear, 4 left, 6 right, 7/9 front corners, 1/3 rear corners; 5 = default chase |
@@ -54,7 +55,7 @@ The stick commands angle of attack (g-limited to 7 g, 1 g trimmed), so hands-off
 The stick alone stops just short of the stall angle; the wing stalls when the speed is too low to hold the flight path
 (angle of attack passes the stall angle). The nose then drops and stays down until you release the stick and the
 angle of attack is back well below the stall, so it no longer flickers on and off.
-Flaps come with the gear.
+The flaps are separate from the gear (key F): +0.6 lift coefficient and a lot of drag (0.030), the gear adds 0.015.
 
 Engines: 2 x J85-GE-13A, 12.12 kN dry and 18.15 kN with afterburner each (`aircraft_defs.c`). The engines spool with
 a lag (about 3 s idle to full); the afterburner range (throttle 100..150 %) lights in ~0.7 s and needs full power. Thrust follows air density

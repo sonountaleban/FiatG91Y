@@ -38,8 +38,11 @@ typedef struct AircraftDef {
     float cl_alpha;                /* lift slope per radian */
     float alpha_stall;             /* radians */
     float cd0, k_induced;
-    float gear_cd;                 /* extra drag, gear + flaps down */
-    float flap_cl;                 /* extra CL with gear/flaps down */
+    float gear_cd;                 /* extra drag with the gear down */
+    float flap_cl;                 /* extra CL with the flaps fully out */
+    float flap_cd;                 /* extra drag with the flaps fully out */
+    float flap_max_speed;          /* m/s: flaps cannot be lowered faster than this (and are blown back above it) */
+    float flap_deg;                /* deflection of the single flap position, degrees (HUD) */
     /* handling */
     float roll_rate;               /* rad/s at full stick */
     float pitch_rate;              /* rad/s max (low speed) */
@@ -63,6 +66,7 @@ typedef struct Controls {
     int   chute_toggle;            /* edge: deploy / jettison the drag chute */
     float brake;                   /* 0..1 */
     int   gear_toggle;             /* edge: 1 on the frame it was pressed */
+    int   flap_toggle;             /* edge: flaps out / in */
 } Controls;
 
 typedef struct Aircraft {
@@ -85,6 +89,9 @@ typedef struct Aircraft {
     float mach, rho;               /* air data for the HUD */
     float thrust_pct;              /* actual thrust, % of max dry (about 150 with full afterburner) */
     int   gear_down;
+    int   flap_down;               /* flaps selected out */
+    float flap_pos;                /* 0..1 actual position (takes ~4 s) */
+    int   flap_msg;                /* 1 = refused: too fast; 2 = blown back by over-speed (set for a moment) */
     int   on_ground;
     int   crashed;
     const char *crash_reason;

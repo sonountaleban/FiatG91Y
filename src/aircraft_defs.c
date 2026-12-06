@@ -29,8 +29,11 @@ const AircraftDef DEF_G91Y = {
     4.0f,           /* cl_alpha */
     0.26f,          /* alpha_stall (15 deg) */
     0.022f, 0.075f, /* cd0, induced drag factor */
-    0.025f,         /* gear + flaps drag */
-    0.60f,          /* flap CL */
+    0.015f,         /* gear drag */
+    0.60f,          /* flap CL (single 40 deg position) */
+    0.030f,         /* flap drag at 40 deg */
+    103.0f,         /* flap speed limit m/s (~370 km/h) */
+    40.0f,          /* flap deflection, degrees */
     3.4f,           /* roll rate rad/s */
     1.0f,           /* max pitch rate rad/s */
     0.35f,          /* yaw rate rad/s */

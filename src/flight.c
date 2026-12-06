@@ -73,6 +73,9 @@ void aircraft_init(Aircraft *a, const AircraftDef *def, Vec3 pos, float heading)
     a->thrust_pct = 0.0f;
     a->rho = RHO0;
     a->gear_down = 1;
+    a->flap_down = 1;                         /* flaps set for the takeoff */
+    a->flap_pos = 1.0f;
+    a->flap_msg = 0;
     a->on_ground = 1;
     a->crashed = 0;
     a->crash_reason = "";
@@ -299,6 +302,26 @@ void aircraft_step(Aircraft *a, const Controls *c, float dt)
         if (a->gear_down) { if (a->agl > 4.0f) a->gear_down = 0; }
         else a->gear_down = 1;
     }
+    /* flaps: one position (40 deg), separate from the gear; they take about 4 s to move, cannot be
+     * lowered above the flap speed limit, and are blown back in if the speed climbs past it */
+    a->flap_msg = 0;
+    if (c->flap_toggle) {
+        if (a->flap_down)
+            a->flap_down = 0;
+        else if (v3_len(a->vel) > d->flap_max_speed)
+            a->flap_msg = 1;
+        else
+            a->flap_down = 1;
+    }
+    if (a->flap_down && v3_len(a->vel) > d->flap_max_speed * 1.12f) {
+        a->flap_down = 0;
+        a->flap_msg = 2;
+    }
+    {
+        float fstep = dt * (a->flap_down ? 0.25f : 0.5f);
+        if (a->flap_down) a->flap_pos = m_clampf(a->flap_pos + fstep, 0.0f, 1.0f);
+        else              a->flap_pos = m_clampf(a->flap_pos - fstep, 0.0f, 1.0f);
+    }
     /* throttle: 0..100 % dry, then the afterburner range up to ~150 %. Holding the key
      * stops at the 100 % detent; release and press it again to go on into the
      * afterburner range (it then increases continuously, so 110 % etc. can be set) */
@@ -362,8 +385,7 @@ void aircraft_step(Aircraft *a, const Controls *c, float dt)
     cl_plate = 0.9f * m_sin(2.0f * alpha);
     w = m_smooth(as + 0.1f, as + 0.5f, aabs);
     cl = m_lerpf(cl_att, cl_plate, w);
-    if (a->gear_down)
-        cl += d->flap_cl * (1.0f - w);       /* landing configuration */
+    cl += d->flap_cl * a->flap_pos * (1.0f - w);
 
     /* drag, with a transonic rise */
     cd0 = d->cd0;
@@ -378,6 +400,7 @@ void aircraft_step(Aircraft *a, const Controls *c, float dt)
     cd += 0.8f * sb * sb;
     if (a->gear_down)
         cd += d->gear_cd;
+    cd += d->flap_cd * a->flap_pos;
 
     /* forces */
     thrust = engine_thrust(a, d, &air, dt);
@@ -404,7 +427,7 @@ void aircraft_step(Aircraft *a, const Controls *c, float dt)
     /* trim: lift = weight * cos(flight path angle), so a hands-off climb stays a climb */
     cosg = m_sqrt(m_clampf(1.0f - vhat.y * vhat.y, 0.0f, 1.0f));
     cl_req = qdyn > 1.0f ? wgt * cosg / (qdyn * d->wing_area) : 10.0f;
-    if (a->gear_down) cl_req -= d->flap_cl;
+    cl_req -= d->flap_cl * a->flap_pos;
     ag = cl_req / d->cl_alpha;                       /* unclamped alpha for 1 g */
     a1g = m_clampf(ag, -0.05f, as * 0.95f);
     ahi = as * 0.97f;                                /* the stick alone stops just short of the stall angle */
