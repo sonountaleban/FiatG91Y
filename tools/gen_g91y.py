@@ -9,9 +9,10 @@ Axes: +Y up, nose toward -Z, metres. Length ~11.7 m, span 9.0 m, as the real Fia
 import math, sys, os
 
 MATS = {            # name: Kd
-    'camo_top':  (0.33, 0.33, 0.23),   # dark olive-brown upper surfaces
-    'camo_side': (0.47, 0.49, 0.45),   # grey-green sides
-    'belly':     (0.58, 0.60, 0.62),   # light grey undersides
+    'sand':      (0.76, 0.66, 0.46),   # desert camouflage: sand base
+    'brown':     (0.47, 0.34, 0.21),   #                    brown patches
+    'olive':     (0.42, 0.42, 0.27),   #                    olive-khaki patches
+    'belly':     (0.60, 0.62, 0.64),   # light grey undersides (the only grey paint)
     'glass':     (0.18, 0.30, 0.38),
     'dark':      (0.05, 0.05, 0.06),   # intake mouth, exhaust, black nose cone
     'metal':     (0.45, 0.45, 0.47),
@@ -101,13 +102,24 @@ def ellipse_ring(z, cy, hw, ht, hb, n, cx=0.0, power=2.0, power_b=None):
         pts.append((cx + x, cy + y, z))
     return pts
 
+def desert(p):
+    """Desert camouflage: irregular patches from a smooth function of the position."""
+    x, y, z = p
+    f = (math.sin(0.42*z + 1.5*math.sin(0.70*x + 0.55*y + 0.18*z))
+         + 0.9*math.sin(0.62*x - 0.30*z + 1.7*math.sin(0.45*z + 0.9*y)))
+    if f > 0.80: return 'brown'
+    if f < -1.30: return 'olive'
+    return 'sand'
+
 def camo_split(fc, c):
     if fc[2] < -5.30:
         return 'dark'                    # black radome tip
-    d = fc[1] - c[1]
-    if d > 0.30: return 'camo_top'
-    if d < -0.38: return 'belly'
-    return 'camo_side'
+    if fc[1] - c[1] < -0.38:
+        return 'belly'
+    return desert(fc)
+
+def paint(fc, c):
+    return desert(fc)
 
 def uniform(mat):
     return lambda fc, c: mat
@@ -139,12 +151,12 @@ def build_airframe():
           (-3.80, 0.70, -0.65, 0.65, 2.0),
           (-3.30, 0.73, -0.69, 0.67, 2.0),
           (-2.90, 0.78, -0.72, 0.70, 1.9),
-          (-2.40, 0.93, -0.73, 0.70, 1.7),      # canopy fairing: slopes down to the spine
-          (-2.00, 0.93, -0.73, 0.70, 1.7),
-          (-1.60, 0.90, -0.74, 0.69, 1.7),
-          (-1.20, 0.87, -0.74, 0.68, 1.8),
-          (-0.80, 0.85, -0.75, 0.67, 1.9),
-          (-0.40, 0.83, -0.75, 0.67, 2.0),
+          (-2.40, 1.01, -0.73, 0.70, 1.7),      # canopy fairing: slopes down to the spine
+          (-2.00, 0.98, -0.73, 0.70, 1.7),
+          (-1.60, 0.94, -0.74, 0.69, 1.7),
+          (-1.20, 0.90, -0.74, 0.68, 1.8),
+          (-0.80, 0.87, -0.75, 0.67, 1.9),
+          (-0.40, 0.84, -0.75, 0.67, 2.0),
           ( 0.20, 0.81, -0.75, 0.67, 2.0),
           ( 1.00, 0.77, -0.74, 0.69, 2.0),
           ( 1.90, 0.75, -0.68, 0.72, 2.0),
@@ -159,7 +171,7 @@ def build_airframe():
     # --- flat block over the nozzles (tailplane root / fin base), ends 0.3 m behind the rear face
     tc = [(5.05, 0.47, 0.46, 0.22), (5.30, 0.47, 0.36, 0.21), (5.55, 0.47, 0.33, 0.21)]
     rings = [ellipse_ring(z, cy, hw, hh, hh, 12, power=4.0) for z, cy, hw, hh in tc]
-    loft(o, rings, uniform('camo_top'), cap1='metal')
+    loft(o, rings, paint, cap1='metal')
     # --- twin exhaust nozzles (two J85 side by side): short pipes on the rear face with a rim
     # and a recessed, dark-grey interior
     for sgn in (-1, 1):
@@ -181,18 +193,24 @@ def build_airframe():
         for i in range(12):                                      # recessed floor
             o.tri('exhaust', D[i], D[(i+1) % 12], (cx, cyn, 5.28), (cx, cyn, 4.0))
 
-    # --- canopy glass: (z, base y, half width, height); the base is sunk into the fuselage
-    cn = [(-4.30, 0.42, 0.26, 0.26), (-3.90, 0.48, 0.38, 0.41), (-3.50, 0.52, 0.41, 0.50),
-          (-3.00, 0.62, 0.43, 0.48), (-2.60, 0.66, 0.40, 0.38), (-2.40, 0.68, 0.34, 0.26)]
-    rings = []
-    for z, base, hw, ht in cn:
+    # --- canopy: windscreen, bow frame, sliding canopy. (z, base y, half width, top y); the
+    # base is sunk into the fuselage. Heights follow the glass of the reference model.
+    def canopy_ring(z, base, hw, top, grow=0.0):
+        ht = top - base
         ring = []
         for i in range(9):                       # left base -> over the top -> right base
             t = math.pi * i / 8.0
-            ring.append((-hw*math.cos(t), base + ht*math.sin(t), z))
-        ring.append((hw*0.7, base, z)); ring.append((-hw*0.7, base, z))
-        rings.append(ring)
-    loft(o, rings, uniform('glass'), cap0='glass', cap1='camo_top')
+            ring.append((-(hw + grow)*math.cos(t), base + (ht + grow)*math.sin(t), z))
+        ring.append(((hw + grow)*0.7, base, z)); ring.append((-(hw + grow)*0.7, base, z))
+        return ring
+    wind = [(-4.30, 0.42, 0.24, 0.63), (-4.05, 0.46, 0.33, 0.76), (-3.85, 0.50, 0.38, 0.88),
+            (-3.72, 0.52, 0.40, 0.94)]
+    canp = [(-3.58, 0.54, 0.41, 0.99), (-3.25, 0.60, 0.43, 1.08), (-2.95, 0.64, 0.43, 1.10),
+            (-2.65, 0.66, 0.41, 1.08), (-2.43, 0.68, 0.37, 1.03)]
+    loft(o, [canopy_ring(*r) for r in wind], uniform('glass'), cap0='glass')
+    # bow frame: a short band painted like the fuselage, standing 1.5 cm proud of the glass
+    loft(o, [canopy_ring(-3.72, 0.52, 0.40, 0.94, 0.015), canopy_ring(-3.58, 0.54, 0.41, 0.99, 0.015)], paint)
+    loft(o, [canopy_ring(*r) for r in canp], uniform('glass'), cap0='glass', cap1='sand')
 
     # --- wings (per side): straight leading edge (41 deg), trailing edge 29 deg, flat
     # section = LE, upper, TE, lower
@@ -202,7 +220,7 @@ def build_airframe():
                 (x, y + thick*0.05, zle + chord),
                 (x, y - thick*0.45, zle + chord*0.35)]
     def wing_matf(fc, c):
-        return 'camo_top' if fc[1] > c[1] + 0.005 else 'belly'
+        return desert(fc) if fc[1] > c[1] + 0.005 else 'belly'
     XR, XT = 0.60, 4.50
     def wing_at(x):
         le = -1.36 + 0.861 * (x - 0.90)
@@ -211,10 +229,10 @@ def build_airframe():
         return le, te - le, -0.39 + 0.01 * (x - 0.9) / 3.6, th
     for sgn in (-1, 1):
         secs = []
-        for x in (XR, 2.5, XT):
+        for x in (XR, 1.4, 2.2, 3.0, 3.8, XT):   # several sections so the camouflage can vary along the span
             le, ch, y, th = wing_at(x)
             secs.append(wing_section(sgn*x, y, le, ch, th))
-        loft(o, secs, wing_matf, cap0=None, cap1='camo_side')
+        loft(o, secs, wing_matf, cap0=None, cap1='sand')
         # two underwing hardpoints per wing (4 in all), low pylons: (x, z front, z rear)
         for hx_, zf, zr in ((2.1, -0.72, 0.94), (2.9, -0.16, 1.42)):
             x = sgn * hx_
@@ -226,9 +244,10 @@ def build_airframe():
 
     # --- tailplane (slab), mid-height on the rear fuselage, LE swept 43 deg, span 3.9 m
     for sgn in (-1, 1):
-        secs = [wing_section(sgn*0.45, 0.48, 3.72, 1.18, 0.11),
-                wing_section(sgn*1.95, 0.48, 5.13, 0.37, 0.06)]
-        loft(o, secs, wing_matf, cap0=None, cap1='camo_side')
+        secs = []
+        for f in (0.0, 0.34, 0.67, 1.0):
+            secs.append(wing_section(sgn*lerp(0.45, 1.95, f), 0.48, lerp(3.72, 5.13, f), lerp(1.18, 0.37, f), lerp(0.11, 0.06, f)))
+        loft(o, secs, wing_matf, cap0=None, cap1='sand')
 
     # --- fin: sections are (x thickness) rings in the xz plane, stacked in y; LE ~50 deg
     def fin_section(y, zle, zte, thick):
@@ -236,9 +255,12 @@ def build_airframe():
         return [(0, y, zle), (thick, y, zle + ch*0.4), (0, y, zte), (-thick, y, zle + ch*0.4)]
     fin = [fin_section(0.62, 2.50, 5.30, 0.07),
            fin_section(1.30, 3.80, 5.49, 0.05),
-           fin_section(2.00, 4.65, 5.73, 0.04),
-           fin_section(2.63, 5.41, 5.77, 0.025)]
-    loft(o, fin, uniform('camo_top'), cap1='camo_top')
+           fin_section(2.00, 4.67, 5.74, 0.04),
+           fin_section(2.30, 4.99, 5.85, 0.035),
+           fin_section(2.50, 5.23, 5.90, 0.03),
+           fin_section(2.60, 5.35, 5.81, 0.025),
+           fin_section(2.65, 5.50, 5.70, 0.012)]
+    loft(o, fin, paint, cap1='sand')
     return o
 
 def cylinder(o, c, r, w, axis, n, mat):

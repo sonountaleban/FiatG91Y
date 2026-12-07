@@ -1,12 +1,15 @@
 # Fiat G.91Y materials (Kd is the flat colour used by the game)
-newmtl camo_top
-Kd 0.330 0.330 0.230
+newmtl sand
+Kd 0.760 0.660 0.460
 
-newmtl camo_side
-Kd 0.470 0.490 0.450
+newmtl brown
+Kd 0.470 0.340 0.210
+
+newmtl olive
+Kd 0.420 0.420 0.270
 
 newmtl belly
-Kd 0.580 0.600 0.620
+Kd 0.600 0.620 0.640
 
 newmtl glass
 Kd 0.180 0.300 0.380
