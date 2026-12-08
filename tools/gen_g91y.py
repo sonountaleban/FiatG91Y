@@ -12,7 +12,8 @@ MATS = {            # name: Kd
     'sand':      (0.78, 0.68, 0.47),   # desert camouflage: sand base
     'brown':     (0.48, 0.34, 0.20),   #                    brown patches
     'belly':     (0.60, 0.62, 0.64),   # light grey undersides (the only grey paint)
-    'glass':     (0.18, 0.30, 0.38),
+    'glass':     (0.38, 0.52, 0.62),   # tinted canopy glass (reflects the sky)
+    'frame':     (0.34, 0.36, 0.37),   # canopy frames
     'dark':      (0.05, 0.05, 0.06),   # intake mouth, exhaust, black nose cone
     'metal':     (0.45, 0.45, 0.47),
     'exhaust':   (0.20, 0.19, 0.18),   # inside of the nozzles
@@ -101,6 +102,22 @@ def ellipse_ring(z, cy, hw, ht, hb, n, cx=0.0, power=2.0, power_b=None):
         pts.append((cx + x, cy + y, z))
     return pts
 
+# Nose and chin-intake sections measured from the reference model: for each station z, 16
+# (x, y) points around the outline, starting at the top and going clockwise towards +x.
+NOSE_RINGS = [
+    (-5.76, [(0.000, 0.305), (0.013, 0.306), (0.032, 0.308), (0.062, 0.301), (0.037, 0.275), (0.026, 0.264), (0.018, 0.257), (0.010, 0.250), (0.000, 0.240), (-0.010, 0.250), (-0.018, 0.257), (-0.026, 0.264), (-0.037, 0.275), (-0.062, 0.301), (-0.032, 0.308), (-0.013, 0.306)]),
+    (-5.55, [(0.000, 0.346), (0.089, 0.349), (0.162, 0.297), (0.201, 0.218), (0.212, 0.135), (0.193, 0.055), (0.148, -0.013), (0.079, -0.056), (0.000, -0.080), (-0.079, -0.056), (-0.148, -0.013), (-0.193, 0.055), (-0.212, 0.135), (-0.201, 0.218), (-0.162, 0.297), (-0.089, 0.349)]),
+    (-5.40, [(0.000, 0.376), (0.101, 0.376), (0.183, 0.316), (0.230, 0.229), (0.251, 0.133), (0.226, 0.040), (0.176, -0.042), (0.094, -0.094), (0.000, -0.114), (-0.094, -0.094), (-0.176, -0.042), (-0.226, 0.040), (-0.251, 0.133), (-0.230, 0.229), (-0.183, 0.316), (-0.101, 0.376)]),
+    (-5.00, [(0.000, 0.459), (0.127, 0.450), (0.233, 0.375), (0.306, 0.269), (0.352, 0.143), (0.308, 0.015), (0.237, -0.094), (0.124, -0.157), (0.000, -0.175), (-0.124, -0.157), (-0.237, -0.094), (-0.308, 0.015), (-0.352, 0.143), (-0.306, 0.269), (-0.233, 0.375), (-0.127, 0.450)]),
+    (-4.88, [(0.000, 0.482), (0.134, 0.471), (0.247, 0.394), (0.320, 0.279), (0.368, 0.147), (0.339, 0.006), (0.256, -0.109), (0.130, -0.167), (0.000, -0.190), (-0.130, -0.167), (-0.256, -0.109), (-0.339, 0.006), (-0.368, 0.147), (-0.320, 0.279), (-0.247, 0.394), (-0.134, 0.471)]),
+    (-4.80, [(0.000, 0.498), (0.190, 0.458), (0.312, 0.311), (0.377, 0.155), (0.361, -0.002), (0.277, -0.116), (0.395, -0.396), (0.201, -0.487), (0.000, -0.503), (-0.201, -0.487), (-0.395, -0.396), (-0.277, -0.116), (-0.361, -0.002), (-0.377, 0.155), (-0.312, 0.311), (-0.190, 0.458)]),
+    (-4.70, [(0.000, 0.519), (0.203, 0.473), (0.341, 0.325), (0.394, 0.147), (0.385, -0.016), (0.471, -0.211), (0.418, -0.434), (0.214, -0.532), (0.000, -0.552), (-0.214, -0.532), (-0.418, -0.434), (-0.471, -0.211), (-0.385, -0.016), (-0.394, 0.147), (-0.341, 0.325), (-0.203, 0.473)]),
+    (-4.45, [(0.000, 0.573), (0.220, 0.521), (0.370, 0.359), (0.432, 0.168), (0.454, -0.011), (0.524, -0.228), (0.459, -0.470), (0.235, -0.579), (0.000, -0.578), (-0.235, -0.579), (-0.459, -0.470), (-0.524, -0.228), (-0.454, -0.011), (-0.432, 0.168), (-0.370, 0.359), (-0.220, 0.521)]),
+    (-4.32, [(0.000, 0.583), (0.217, 0.515), (0.379, 0.372), (0.455, 0.180), (0.482, -0.008), (0.614, -0.262), (0.476, -0.484), (0.243, -0.594), (0.000, -0.613), (-0.243, -0.594), (-0.476, -0.484), (-0.614, -0.262), (-0.482, -0.008), (-0.455, 0.180), (-0.379, 0.372), (-0.217, 0.515)]),
+    (-4.04, [(0.000, 0.648), (0.222, 0.592), (0.373, 0.430), (0.481, 0.256), (0.526, 0.056), (0.622, -0.202), (0.531, -0.475), (0.279, -0.617), (0.000, -0.635), (-0.279, -0.617), (-0.531, -0.475), (-0.622, -0.202), (-0.526, 0.056), (-0.481, 0.256), (-0.373, 0.430), (-0.222, 0.592)]),
+    (-3.90, [(0.000, 0.681), (0.224, 0.629), (0.376, 0.464), (0.483, 0.288), (0.542, 0.088), (0.573, -0.150), (0.555, -0.468), (0.296, -0.627), (0.000, -0.646), (-0.296, -0.627), (-0.555, -0.468), (-0.573, -0.150), (-0.542, 0.088), (-0.483, 0.288), (-0.376, 0.464), (-0.224, 0.629)]),
+]
+
 def desert(p):
     """Desert camouflage: irregular patches from a smooth function of the position."""
     x, y, z = p
@@ -110,9 +127,10 @@ def desert(p):
     return 'sand'
 
 def camo_split(fc, c):
-    if fc[2] < -5.52:
-        return 'dark'                    # black radome tip
-    if fc[1] - c[1] < -0.38:
+    d = fc[1] - c[1]
+    if -4.92 < fc[2] < -4.74 and fc[1] < -0.10 and abs(fc[0]) < 0.40:
+        return 'exhaust'                 # the intake mouth (dark grey, not black)
+    if d < -0.38:
         return 'belly'
     return desert(fc)
 
@@ -137,16 +155,8 @@ def build_airframe():
     o = Obj()
     N = 16
     YW = -0.12                                   # height of the widest point of the fuselage
-    # --- radome / nose cone (circular sections): (z, top, bottom, half width)
-    cone = [(-5.78, 0.32, 0.18, 0.07), (-5.60, 0.33, -0.07, 0.21), (-5.30, 0.39, -0.13, 0.27),
-            (-5.00, 0.46, -0.18, 0.33), (-4.70, 0.52, -0.38, 0.45), (-4.45, 0.57, -0.42, 0.49),
-            (-4.20, 0.61, -0.43, 0.55), (-4.00, 0.66, -0.43, 0.60)]
-    rings = [ellipse_ring(z, 0.5*(t+b), hw, 0.5*(t-b), 0.5*(t-b), N, power=2.0) for z, t, b, hw in cone]
-    loft(o, rings, camo_split, cap0='dark', cap1=None)
-    # --- fuselage proper, egg shaped; its flat front face at z -4.70 is the air intake mouth
-    st = [(-4.10, 0.66, -0.63, 0.62, 2.0),
-          (-3.80, 0.70, -0.65, 0.65, 2.0),
-          (-3.30, 0.73, -0.69, 0.67, 2.0),
+    # --- nose, radome and chin intake: sections taken from the reference model (NOSE_RINGS)
+    st = [(-3.30, 0.73, -0.69, 0.67, 2.0),
           (-2.90, 0.78, -0.72, 0.70, 1.9),
           (-2.40, 1.01, -0.73, 0.70, 1.7),      # canopy fairing: slopes down to the spine
           (-2.00, 0.98, -0.73, 0.70, 1.7),
@@ -164,10 +174,8 @@ def build_airframe():
           ( 5.00, 0.66, -0.26, 0.53, 2.6),
           ( 5.25, 0.66, -0.25, 0.51, 2.6)]
     rings = [ellipse_ring(z, YW, hw, t - YW, YW - b, N, power=pt, power_b=3.4) for z, t, b, hw, pt in st]
-    # the air intake mouth: a wide oval under the radome (its upper half hides inside the cone),
-    # raked back into the full fuselage section; the mouth itself is dark grey
-    rings.insert(0, ellipse_ring(-4.30, -0.34, 0.42, 0.24, 0.24, N, power=2.6))
-    loft(o, rings, camo_split, cap0='exhaust', cap1='metal')
+    rings = [[(x, y, z) for x, y in r] for z, r in NOSE_RINGS] + rings
+    loft(o, rings, camo_split, cap0='frame', cap1='metal')
     # --- flat block over the nozzles (tailplane root / fin base), ends 0.3 m behind the rear face
     tc = [(5.05, 0.47, 0.46, 0.22), (5.30, 0.47, 0.36, 0.21), (5.55, 0.47, 0.33, 0.21)]
     rings = [ellipse_ring(z, cy, hw, hh, hh, 12, power=4.0) for z, cy, hw, hh in tc]
@@ -207,10 +215,10 @@ def build_airframe():
             (-3.72, 0.52, 0.40, 0.94)]
     canp = [(-3.58, 0.54, 0.41, 0.99), (-3.25, 0.60, 0.43, 1.08), (-2.95, 0.64, 0.43, 1.10),
             (-2.65, 0.66, 0.41, 1.08), (-2.43, 0.68, 0.37, 1.03)]
-    loft(o, [canopy_ring(*r) for r in wind], uniform('glass'), cap0='glass')
+    loft(o, [canopy_ring(*r) for r in wind], uniform('glass'), cap0='frame')
     # bow frame: a short band painted like the fuselage, standing 1.5 cm proud of the glass
-    loft(o, [canopy_ring(-3.72, 0.52, 0.40, 0.94, 0.015), canopy_ring(-3.58, 0.54, 0.41, 0.99, 0.015)], paint)
-    loft(o, [canopy_ring(*r) for r in canp], uniform('glass'), cap0='glass', cap1='sand')
+    loft(o, [canopy_ring(-3.72, 0.52, 0.40, 0.94, 0.015), canopy_ring(-3.58, 0.54, 0.41, 0.99, 0.015)], uniform('frame'))
+    loft(o, [canopy_ring(*r) for r in canp], uniform('glass'), cap0='frame', cap1='frame')
 
     # --- wings (per side): straight leading edge (41 deg), trailing edge 29 deg, flat
     # section = LE, upper, TE, lower

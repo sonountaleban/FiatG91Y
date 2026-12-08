@@ -9,7 +9,10 @@ newmtl belly
 Kd 0.600 0.620 0.640
 
 newmtl glass
-Kd 0.180 0.300 0.380
+Kd 0.380 0.520 0.620
+
+newmtl frame
+Kd 0.340 0.360 0.370
 
 newmtl dark
 Kd 0.050 0.050 0.060
