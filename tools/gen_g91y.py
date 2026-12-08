@@ -9,9 +9,8 @@ Axes: +Y up, nose toward -Z, metres. Length ~11.7 m, span 9.0 m, as the real Fia
 import math, sys, os
 
 MATS = {            # name: Kd
-    'sand':      (0.76, 0.66, 0.46),   # desert camouflage: sand base
-    'brown':     (0.47, 0.34, 0.21),   #                    brown patches
-    'olive':     (0.42, 0.42, 0.27),   #                    olive-khaki patches
+    'sand':      (0.78, 0.68, 0.47),   # desert camouflage: sand base
+    'brown':     (0.48, 0.34, 0.20),   #                    brown patches
     'belly':     (0.60, 0.62, 0.64),   # light grey undersides (the only grey paint)
     'glass':     (0.18, 0.30, 0.38),
     'dark':      (0.05, 0.05, 0.06),   # intake mouth, exhaust, black nose cone
@@ -105,14 +104,13 @@ def ellipse_ring(z, cy, hw, ht, hb, n, cx=0.0, power=2.0, power_b=None):
 def desert(p):
     """Desert camouflage: irregular patches from a smooth function of the position."""
     x, y, z = p
-    f = (math.sin(0.42*z + 1.5*math.sin(0.70*x + 0.55*y + 0.18*z))
-         + 0.9*math.sin(0.62*x - 0.30*z + 1.7*math.sin(0.45*z + 0.9*y)))
-    if f > 0.80: return 'brown'
-    if f < -1.30: return 'olive'
+    f = (math.sin(1.30*z + 1.4*math.sin(2.00*x + 1.4*y + 0.45*z))
+         + 0.9*math.sin(1.85*x - 0.80*z + 1.7*math.sin(1.35*z + 2.4*y)))
+    if f > 0.55: return 'brown'
     return 'sand'
 
 def camo_split(fc, c):
-    if fc[2] < -5.30:
+    if fc[2] < -5.52:
         return 'dark'                    # black radome tip
     if fc[1] - c[1] < -0.38:
         return 'belly'
@@ -141,13 +139,12 @@ def build_airframe():
     YW = -0.12                                   # height of the widest point of the fuselage
     # --- radome / nose cone (circular sections): (z, top, bottom, half width)
     cone = [(-5.78, 0.32, 0.18, 0.07), (-5.60, 0.33, -0.07, 0.21), (-5.30, 0.39, -0.13, 0.27),
-            (-5.00, 0.46, -0.18, 0.33), (-4.70, 0.52, -0.38, 0.45), (-4.45, 0.57, -0.42, 0.49)]
+            (-5.00, 0.46, -0.18, 0.33), (-4.70, 0.52, -0.38, 0.45), (-4.45, 0.57, -0.42, 0.49),
+            (-4.20, 0.61, -0.43, 0.55), (-4.00, 0.66, -0.43, 0.60)]
     rings = [ellipse_ring(z, 0.5*(t+b), hw, 0.5*(t-b), 0.5*(t-b), N, power=2.0) for z, t, b, hw in cone]
     loft(o, rings, camo_split, cap0='dark', cap1=None)
     # --- fuselage proper, egg shaped; its flat front face at z -4.70 is the air intake mouth
-    st = [(-4.70, 0.52, -0.55, 0.47, 2.0),
-          (-4.40, 0.58, -0.60, 0.53, 2.0),
-          (-4.10, 0.66, -0.63, 0.62, 2.0),
+    st = [(-4.10, 0.66, -0.63, 0.62, 2.0),
           (-3.80, 0.70, -0.65, 0.65, 2.0),
           (-3.30, 0.73, -0.69, 0.67, 2.0),
           (-2.90, 0.78, -0.72, 0.70, 1.9),
@@ -160,14 +157,17 @@ def build_airframe():
           ( 0.20, 0.81, -0.75, 0.67, 2.0),
           ( 1.00, 0.77, -0.74, 0.69, 2.0),
           ( 1.90, 0.75, -0.68, 0.72, 2.0),
-          ( 2.80, 0.71, -0.66, 0.71, 2.0),
-          ( 3.40, 0.71, -0.57, 0.69, 2.0),
-          ( 4.00, 0.67, -0.45, 0.64, 2.0),
-          ( 4.60, 0.66, -0.34, 0.58, 2.0),
-          ( 5.00, 0.66, -0.26, 0.53, 2.0),
-          ( 5.25, 0.66, -0.25, 0.51, 2.0)]
+          ( 2.80, 0.71, -0.66, 0.71, 2.6),
+          ( 3.40, 0.71, -0.57, 0.69, 2.6),
+          ( 4.00, 0.67, -0.45, 0.64, 2.6),
+          ( 4.60, 0.66, -0.34, 0.58, 2.6),
+          ( 5.00, 0.66, -0.26, 0.53, 2.6),
+          ( 5.25, 0.66, -0.25, 0.51, 2.6)]
     rings = [ellipse_ring(z, YW, hw, t - YW, YW - b, N, power=pt, power_b=3.4) for z, t, b, hw, pt in st]
-    loft(o, rings, camo_split, cap0='dark', cap1='metal')
+    # the air intake mouth: a wide oval under the radome (its upper half hides inside the cone),
+    # raked back into the full fuselage section; the mouth itself is dark grey
+    rings.insert(0, ellipse_ring(-4.30, -0.34, 0.42, 0.24, 0.24, N, power=2.6))
+    loft(o, rings, camo_split, cap0='exhaust', cap1='metal')
     # --- flat block over the nozzles (tailplane root / fin base), ends 0.3 m behind the rear face
     tc = [(5.05, 0.47, 0.46, 0.22), (5.30, 0.47, 0.36, 0.21), (5.55, 0.47, 0.33, 0.21)]
     rings = [ellipse_ring(z, cy, hw, hh, hh, 12, power=4.0) for z, cy, hw, hh in tc]
@@ -246,14 +246,18 @@ def build_airframe():
     for sgn in (-1, 1):
         secs = []
         for f in (0.0, 0.34, 0.67, 1.0):
-            secs.append(wing_section(sgn*lerp(0.45, 1.95, f), 0.48, lerp(3.72, 5.13, f), lerp(1.18, 0.37, f), lerp(0.11, 0.06, f)))
+            secs.append(wing_section(sgn*lerp(0.45, 1.95, f), 0.48, lerp(3.72, 5.13, f), lerp(1.18, 0.52, f), lerp(0.11, 0.06, f)))
         loft(o, secs, wing_matf, cap0=None, cap1='sand')
 
     # --- fin: sections are (x thickness) rings in the xz plane, stacked in y; LE ~50 deg
     def fin_section(y, zle, zte, thick):
         ch = zte - zle
         return [(0, y, zle), (thick, y, zle + ch*0.4), (0, y, zte), (-thick, y, zle + ch*0.4)]
-    fin = [fin_section(0.62, 2.50, 5.30, 0.07),
+    fin = [fin_section(0.68, 1.75, 5.30, 0.03),      # root fillet: a thin blade rising out of the spine
+           fin_section(0.78, 1.95, 5.30, 0.04),
+           fin_section(0.90, 2.55, 5.32, 0.05),
+           fin_section(0.98, 2.95, 5.35, 0.055),
+           fin_section(1.08, 3.35, 5.40, 0.055),
            fin_section(1.30, 3.80, 5.49, 0.05),
            fin_section(2.00, 4.67, 5.74, 0.04),
            fin_section(2.30, 4.99, 5.85, 0.035),

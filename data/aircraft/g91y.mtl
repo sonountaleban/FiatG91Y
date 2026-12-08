@@ -1,12 +1,9 @@
 # Fiat G.91Y materials (Kd is the flat colour used by the game)
 newmtl sand
-Kd 0.760 0.660 0.460
+Kd 0.780 0.680 0.470
 
 newmtl brown
-Kd 0.470 0.340 0.210
-
-newmtl olive
-Kd 0.420 0.420 0.270
+Kd 0.480 0.340 0.200
 
 newmtl belly
 Kd 0.600 0.620 0.640
