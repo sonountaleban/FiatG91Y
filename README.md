@@ -94,8 +94,8 @@ The HUD shows fuel, flow and minutes left (amber under 25 %, red under 10 %). R 
 influence on the centre of gravity yet.
 
 ## Models (Wavefront OBJ, editable in Blender)
-Everything except terrain lives in `data/` as OBJ + MTL files: `data/aircraft/g91y.obj` (airframe, 1625 triangles),
-`g91y_gear.obj` (256 triangles, drawn only with the gear down) and `g91y.mtl` (flat colours from `Kd`). The airframe (proportions taken from a detailed reference model: egg-shaped fuselage, 41 deg swept wing, high tailplane, raked fin) has the single round nose-chin air intake, twin nozzles and four empty underwing pylons; stores come later. Gear contact points: nose (0,-1.55,-2.72), mains (+-1.38,-1.55,0.72). The loader fan-triangulates
+Everything except terrain lives in `data/` as OBJ + MTL files: `data/aircraft/g91y.obj` (airframe, 1721 triangles),
+`g91y_gear.obj` (416 triangles, drawn only with the gear down) and `g91y.mtl` (flat colours from `Kd`). The airframe (proportions taken from a detailed reference model: egg-shaped fuselage, 41 deg swept wing, high tailplane, raked fin) has the single round nose-chin air intake, twin nozzles and four slim underwing pylons; stores come later. Gear contact points: nose (0,-1.55,-2.72), mains (+-1.38,-1.55,0.72). The loader fan-triangulates
 polygons, accepts `v`, `v/vt`, `v//vn`, `v/vt/vn` and negative indices, keeps UVs for later texturing and recomputes
 face normals (flat shading), so faces must be counter-clockwise seen from outside.
 Blender export: Forward = -Z, Up = Y (defaults), scale 1.0 (metres), Write Materials on. Origin = centre of gravity,

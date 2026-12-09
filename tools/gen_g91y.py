@@ -110,13 +110,34 @@ NOSE_RINGS = [
     (-5.40, [(0.000, 0.376), (0.101, 0.376), (0.183, 0.316), (0.230, 0.229), (0.251, 0.133), (0.226, 0.040), (0.176, -0.042), (0.094, -0.094), (0.000, -0.114), (-0.094, -0.094), (-0.176, -0.042), (-0.226, 0.040), (-0.251, 0.133), (-0.230, 0.229), (-0.183, 0.316), (-0.101, 0.376)]),
     (-5.00, [(0.000, 0.459), (0.127, 0.450), (0.233, 0.375), (0.306, 0.269), (0.352, 0.143), (0.308, 0.015), (0.237, -0.094), (0.124, -0.157), (0.000, -0.175), (-0.124, -0.157), (-0.237, -0.094), (-0.308, 0.015), (-0.352, 0.143), (-0.306, 0.269), (-0.233, 0.375), (-0.127, 0.450)]),
     (-4.88, [(0.000, 0.482), (0.134, 0.471), (0.247, 0.394), (0.320, 0.279), (0.368, 0.147), (0.339, 0.006), (0.256, -0.109), (0.130, -0.167), (0.000, -0.190), (-0.130, -0.167), (-0.256, -0.109), (-0.339, 0.006), (-0.368, 0.147), (-0.320, 0.279), (-0.247, 0.394), (-0.134, 0.471)]),
-    (-4.80, [(0.000, 0.498), (0.190, 0.458), (0.312, 0.311), (0.377, 0.155), (0.361, -0.002), (0.277, -0.116), (0.395, -0.396), (0.201, -0.487), (0.000, -0.503), (-0.201, -0.487), (-0.395, -0.396), (-0.277, -0.116), (-0.361, -0.002), (-0.377, 0.155), (-0.312, 0.311), (-0.190, 0.458)]),
+    (-4.80, [(0.000, 0.498), (0.190, 0.458), (0.312, 0.311), (0.377, 0.155), (0.366, 0.000), (0.385, -0.170), (0.395, -0.396), (0.201, -0.487), (0.000, -0.503), (-0.201, -0.487), (-0.395, -0.396), (-0.385, -0.170), (-0.366, 0.000), (-0.377, 0.155), (-0.312, 0.311), (-0.190, 0.458)]),
     (-4.70, [(0.000, 0.519), (0.203, 0.473), (0.341, 0.325), (0.394, 0.147), (0.385, -0.016), (0.471, -0.211), (0.418, -0.434), (0.214, -0.532), (0.000, -0.552), (-0.214, -0.532), (-0.418, -0.434), (-0.471, -0.211), (-0.385, -0.016), (-0.394, 0.147), (-0.341, 0.325), (-0.203, 0.473)]),
     (-4.45, [(0.000, 0.573), (0.220, 0.521), (0.370, 0.359), (0.432, 0.168), (0.454, -0.011), (0.524, -0.228), (0.459, -0.470), (0.235, -0.579), (0.000, -0.578), (-0.235, -0.579), (-0.459, -0.470), (-0.524, -0.228), (-0.454, -0.011), (-0.432, 0.168), (-0.370, 0.359), (-0.220, 0.521)]),
     (-4.32, [(0.000, 0.583), (0.217, 0.515), (0.379, 0.372), (0.455, 0.180), (0.482, -0.008), (0.614, -0.262), (0.476, -0.484), (0.243, -0.594), (0.000, -0.613), (-0.243, -0.594), (-0.476, -0.484), (-0.614, -0.262), (-0.482, -0.008), (-0.455, 0.180), (-0.379, 0.372), (-0.217, 0.515)]),
     (-4.04, [(0.000, 0.648), (0.222, 0.592), (0.373, 0.430), (0.481, 0.256), (0.526, 0.056), (0.622, -0.202), (0.531, -0.475), (0.279, -0.617), (0.000, -0.635), (-0.279, -0.617), (-0.531, -0.475), (-0.622, -0.202), (-0.526, 0.056), (-0.481, 0.256), (-0.373, 0.430), (-0.222, 0.592)]),
     (-3.90, [(0.000, 0.681), (0.224, 0.629), (0.376, 0.464), (0.483, 0.288), (0.542, 0.088), (0.573, -0.150), (0.555, -0.468), (0.296, -0.627), (0.000, -0.646), (-0.296, -0.627), (-0.555, -0.468), (-0.573, -0.150), (-0.542, 0.088), (-0.483, 0.288), (-0.376, 0.464), (-0.224, 0.629)]),
 ]
+
+def _smooth_nose(rings):
+    """Relax the measured sections behind the lip so the cheeks beside the intake are smooth:
+    averages along the ring and between neighbouring stations (the end stations stay put)."""
+    r = [[list(p) for p in ring] for z, ring in rings]
+    zs = [z for z, ring in rings]
+    for it in range(2):
+        a = [[[p[0], p[1]] for p in ring] for ring in r]
+        for k in range(len(r)):
+            if zs[k] < -4.85:
+                continue                              # nose cone and lip front stay as measured
+            n = len(r[k])
+            for i in range(n):
+                p0, p1, p2 = a[k][i-1], a[k][i], a[k][(i+1) % n]
+                x = 0.25*p0[0] + 0.5*p1[0] + 0.25*p2[0]
+                y = 0.25*p0[1] + 0.5*p1[1] + 0.25*p2[1]
+                if 0 < k < len(r) - 1:
+                    x = 0.5*x + 0.25*(a[k-1][i][0] + a[k+1][i][0])
+                    y = 0.5*y + 0.25*(a[k-1][i][1] + a[k+1][i][1])
+                r[k][i] = [x, y]
+    return [(zs[k], [tuple(p) for p in r[k]]) for k in range(len(r))]
 
 def desert(p):
     """Desert camouflage: irregular patches from a smooth function of the position."""
@@ -148,6 +169,39 @@ def lerp(a, b, f):
 # 0.72 m ahead of the main wheels and the wheels touch the ground at y -1.55.
 OFFSET = (0.0, -0.05, 0.45)
 
+def box(o, x0, x1, y0, y1, z0, z1, mat):
+    """Axis-aligned box."""
+    a = [(x0, y0, z0), (x1, y0, z0), (x1, y1, z0), (x0, y1, z0)]
+    b = [(x0, y0, z1), (x1, y0, z1), (x1, y1, z1), (x0, y1, z1)]
+    loft(o, [a, b], uniform(mat), cap0=mat, cap1=mat)
+
+def plate(o, p0, p1, p2, p3, t, mat):
+    """Thin flat plate with corners p0..p3 (in order), thickness t along the plate normal."""
+    ux, uy, uz = p1[0]-p0[0], p1[1]-p0[1], p1[2]-p0[2]
+    vx, vy, vz = p3[0]-p0[0], p3[1]-p0[1], p3[2]-p0[2]
+    n = (uy*vz-uz*vy, uz*vx-ux*vz, ux*vy-uy*vx)
+    l = math.sqrt(n[0]**2 + n[1]**2 + n[2]**2) or 1.0
+    d = (n[0]/l*t*0.5, n[1]/l*t*0.5, n[2]/l*t*0.5)
+    r0 = [(p[0]-d[0], p[1]-d[1], p[2]-d[2]) for p in (p0, p1, p2, p3)]
+    r1 = [(p[0]+d[0], p[1]+d[1], p[2]+d[2]) for p in (p0, p1, p2, p3)]
+    loft(o, [r0, r1], uniform(mat), cap0=mat, cap1=mat)
+
+def pylon(o, x, ytop, ybot, zf, zr):
+    """Underwing hardpoint at spanwise position x (sign gives the side)."""
+    sg = 1.0 if x > 0 else -1.0
+    # blade: wedge, full height at the rear, running out towards the nose
+    zt0 = zr - 0.75
+    pts = [[(x-0.03, ytop, zt0), (x-0.03, ytop, zr), (x-0.03, ybot+0.03, zr), (x-0.03, ybot+0.03, zf+0.55)],
+           [(x+0.03, ytop, zt0), (x+0.03, ytop, zr), (x+0.03, ybot+0.03, zr), (x+0.03, ybot+0.03, zf+0.55)]]
+    loft(o, pts, uniform('metal'), cap0='metal', cap1='metal')
+    # slim bead along the foot: pointed ogive nose, blunt tail
+    def dia(z, yc, hw, hh):
+        return [(x-hw, yc, z), (x, yc+hh, z), (x+hw, yc, z), (x, yc-hh, z)]
+    rings = [dia(zf, ybot+0.05, 0.012, 0.012),
+             dia(zf+0.30, ybot+0.03, 0.05, 0.035),
+             dia(zr, ybot+0.03, 0.035, 0.025)]
+    loft(o, rings, uniform('metal'), cap0='metal', cap1='metal')
+
 def build_airframe():
     """Proportions measured from a reference model (side, top, front, rear sections):
     length 11.7 m, span 9.0 m, wing LE sweep 41 deg / TE 29 deg, tailplane span 3.9 m,
@@ -174,7 +228,7 @@ def build_airframe():
           ( 5.00, 0.66, -0.26, 0.53, 2.6),
           ( 5.25, 0.66, -0.25, 0.51, 2.6)]
     rings = [ellipse_ring(z, YW, hw, t - YW, YW - b, N, power=pt, power_b=3.4) for z, t, b, hw, pt in st]
-    rings = [[(x, y, z) for x, y in r] for z, r in NOSE_RINGS] + rings
+    rings = [[(x, y, z) for x, y in r] for z, r in _smooth_nose(NOSE_RINGS)] + rings
     loft(o, rings, camo_split, cap0='frame', cap1='metal')
     # --- flat block over the nozzles (tailplane root / fin base), ends 0.3 m behind the rear face
     tc = [(5.05, 0.47, 0.46, 0.22), (5.30, 0.47, 0.36, 0.21), (5.55, 0.47, 0.33, 0.21)]
@@ -241,14 +295,11 @@ def build_airframe():
             le, ch, y, th = wing_at(x)
             secs.append(wing_section(sgn*x, y, le, ch, th))
         loft(o, secs, wing_matf, cap0=None, cap1='sand')
-        # two underwing hardpoints per wing (4 in all), low pylons: (x, z front, z rear)
-        for hx_, zf, zr in ((2.1, -0.72, 0.94), (2.9, -0.16, 1.42)):
-            x = sgn * hx_
+        # two underwing hardpoints per wing (4 in all), traced from the reference model:
+        # thin swept blade + slim bead along its foot + two tiny stabilising fins
+        for hx_, zf, zr, yb in ((2.1, -0.72, 0.94, -0.70), (2.9, -0.16, 1.42, -0.72)):
             le, ch, y, th = wing_at(hx_)
-            ybot = y - th * 0.45
-            pyl = [[(x+0.05, ybot + 0.08, zf), (x+0.05, ybot + 0.08, zr), (x-0.05, ybot + 0.08, zr), (x-0.05, ybot + 0.08, zf)],
-                   [(x+0.05, -0.72, zf + 0.25), (x+0.05, -0.72, zr - 0.25), (x-0.05, -0.72, zr - 0.25), (x-0.05, -0.72, zf + 0.25)]]
-            loft(o, pyl, uniform('metal'), cap0='metal', cap1='metal')
+            pylon(o, sgn * hx_, y - th * 0.45 + 0.04, yb, zf, zr)
 
     # --- tailplane (slab), mid-height on the rear fuselage, LE swept 43 deg, span 3.9 m
     for sgn in (-1, 1):
@@ -307,18 +358,26 @@ def strut(o, p0, p1, r, mat):
 
 def build_gear():
     """Gear drawn only when down, in the same reference coordinates as the airframe (OFFSET is
-    applied when written). Wheel contact points in aircraft_defs.c: nose (0,-1.55,-2.72),
-    mains (+-1.38,-1.55,0.72)."""
+    applied when written). Traced from the reference model. Wheel contact points in
+    aircraft_defs.c: nose (0,-1.55,-2.72), mains (+-1.38,-1.55,0.72)."""
     o = Obj()
-    # nose gear: raked leg + single wheel (r 0.215, width 0.16)
-    strut(o, (0.0, -0.70, -3.45), (0.0, -1.28, -3.17), 0.045, 'metal')
-    strut(o, (0.0, -0.80, -3.50), (0.0, -1.20, -3.30), 0.025, 'metal')         # torque link
-    cylinder(o, (0.0, -1.285, -3.17), 0.215, 0.16, 'x', 12, 'tyre')
-    # main gear: leg from the wing root underside outwards to a single wheel (r 0.32, width 0.22)
+    # ---- nose gear: raked oleo, drag stay, fork with a single wheel, two lights, one side door
+    strut(o, (0.0, -0.68, -3.30), (0.0, -1.05, -3.24), 0.05, 'metal')
+    strut(o, (0.0, -0.66, -2.86), (0.0, -0.92, -3.25), 0.022, 'metal')          # drag stay
+    box(o, -0.065, 0.065, -1.16, -0.94, -3.43, -3.22, 'metal')                  # yoke
+    cylinder(o, (0.0, -1.285, -3.17), 0.215, 0.16, 'x', 10, 'tyre')
+    cylinder(o, (0.0, -1.285, -3.17), 0.07, 0.24, 'x', 6, 'metal')              # hub
+    for sx in (-1, 1):                                                          # taxi / landing lights
+        cylinder(o, (sx*0.145, -0.835, -3.38), 0.085, 0.12, 'z', 6, 'metal')
+    box(o, 0.20, 0.25, -1.22, -0.68, -2.92, -2.10, 'belly')                     # door
+    # ---- main gear (per side): vertical leg inboard of the wheel, axle stub, two brace rods,
+    # a flat door plate hanging from the wing, single wheel r 0.32 x 0.22
     for s in (-1, 1):
-        strut(o, (s*1.12, -0.42, 0.25), (s*1.38, -1.18, 0.27), 0.05, 'metal')
-        strut(o, (s*0.80, -0.50, 0.55), (s*1.30, -1.05, 0.30), 0.025, 'metal')   # drag brace
-        cylinder(o, (s*1.38, -1.18, 0.27), 0.32, 0.22, 'x', 14, 'tyre')
+        box(o, min(s*1.09, s*1.18), max(s*1.09, s*1.18), -1.19, -0.40, 0.16, 0.34, 'metal')
+        strut(o, (s*1.19, -0.72, 0.17), (s*1.42, -0.59, 0.22), 0.02, 'metal')
+        cylinder(o, (s*1.38, -1.18, 0.27), 0.32, 0.22, 'x', 12, 'tyre')
+        cylinder(o, (s*1.38, -1.18, 0.27), 0.13, 0.26, 'x', 6, 'metal')
+        plate(o, (s*1.20, -0.42, -0.39), (s*1.20, -0.42, 0.49), (s*1.70, -0.82, 0.49), (s*1.70, -0.82, -0.39), 0.012, 'belly')
     return o
 
 def build_chute():
