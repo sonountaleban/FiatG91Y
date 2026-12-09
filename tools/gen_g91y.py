@@ -159,13 +159,20 @@ def _smooth_nose(rings):
                 r[k][i] = [x, y]
     return [(zs[k], [tuple(p) for p in r[k]]) for k in range(len(r))]
 
+def _f_main(x, y, z):
+    return (math.sin(1.30*z + 1.4*math.sin(2.00*x + 1.4*y + 0.45*z))
+            + 0.9*math.sin(1.85*x - 0.80*z + 1.7*math.sin(1.35*z + 2.4*y)))
+
+def _f_nose(x, y, z):
+    return math.sin(0.85*z + 1.1*math.sin(1.3*x + 0.9*y)) + 0.8*math.sin(1.2*x - 0.6*z + 0.9*y)
+
 def desert(p):
-    """Desert camouflage: irregular patches from a smooth function of the position."""
+    """Desert camouflage: irregular patches from a smooth function of the position. Ahead of the
+    cockpit it blends into larger patches (the nose mesh has long, thin triangles)."""
     x, y, z = p
-    f = (math.sin(1.30*z + 1.4*math.sin(2.00*x + 1.4*y + 0.45*z))
-         + 0.9*math.sin(1.85*x - 0.80*z + 1.7*math.sin(1.35*z + 2.4*y)))
-    if f > 0.55: return 'brown'
-    return 'sand'
+    w = min(1.0, max(0.0, (-2.6 - z) / 1.4))        # 0 behind z -2.6, 1 ahead of z -4.0
+    f = (1.0 - w) * (_f_main(x, y, z) - 0.55) + w * (_f_nose(x, y, z) - 0.9)
+    return 'brown' if f > 0 else 'sand'
 
 def camo_split(fc, c):
     d = fc[1] - c[1]
@@ -180,6 +187,8 @@ def nose_mat(c, n):
     the chin line, desert camouflage elsewhere."""
     if -4.80 < c[2] < -4.25 and -0.52 < c[1] < 0.0 and abs(c[0]) < 0.44 and (n[2] < -0.6 or n[1] < -0.6):
         return 'exhaust'
+    if c[1] > 0.5 and -4.5 < c[2] < -3.8 and (abs(n[0]) > 0.7 or c[1] > 0.62):
+        return 'frame'                   # windscreen centre post
     if c[1] < -0.40:
         return 'belly'
     return desert(c)
@@ -302,10 +311,10 @@ def build_airframe():
             (-3.72, 0.52, 0.40, 0.94)]
     canp = [(-3.58, 0.54, 0.41, 0.99), (-3.25, 0.60, 0.43, 1.08), (-2.95, 0.64, 0.43, 1.10),
             (-2.65, 0.66, 0.41, 1.08), (-2.43, 0.68, 0.37, 1.03)]
-    loft(o, [canopy_ring(*r) for r in wind], uniform('glass'), cap0='frame')
-    # bow frame: a short band painted like the fuselage, standing 1.5 cm proud of the glass
-    loft(o, [canopy_ring(-3.72, 0.52, 0.40, 0.94, 0.015), canopy_ring(-3.58, 0.54, 0.41, 0.99, 0.015)], uniform('frame'))
-    loft(o, [canopy_ring(*r) for r in canp], uniform('glass'), cap0='frame', cap1='frame')
+    # bow frame between the windscreen and the hood: a band standing proud of the glass edges
+    loft(o, [canopy_ring(-3.83, 0.52, 0.40, 0.90, 0.02), canopy_ring(-3.59, 0.54, 0.43, 0.91, 0.02)], uniform('frame'))
+    for gp in PARTS['glass']:                      # windscreen panes and hood from the reference model
+        add_part(o, gp, lambda c, n: 'glass')
 
     # --- wings (per side): straight leading edge (41 deg), trailing edge 29 deg, flat
     # section = LE, upper, TE, lower
