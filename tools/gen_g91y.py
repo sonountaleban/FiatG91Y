@@ -118,6 +118,26 @@ NOSE_RINGS = [
     (-3.90, [(0.000, 0.681), (0.224, 0.629), (0.376, 0.464), (0.483, 0.288), (0.542, 0.088), (0.573, -0.150), (0.555, -0.468), (0.296, -0.627), (0.000, -0.646), (-0.296, -0.627), (-0.555, -0.468), (-0.573, -0.150), (-0.542, 0.088), (-0.483, 0.288), (-0.376, 0.464), (-0.224, 0.629)]),
 ]
 
+import json
+PARTS = json.load(open(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'g91y_fbx_parts.json')))
+
+def add_part(o, part, matf, mirror=False):
+    """Add a decimated reference-model mesh (vertices + triangles, winding kept)."""
+    V = part['v']
+    for t in part['t']:
+        p = [V[i] for i in t]
+        if mirror:
+            p = [(-q[0], q[1], q[2]) for q in p]
+            p = [p[0], p[2], p[1]]
+        else:
+            p = [tuple(q) for q in p]
+        c = ((p[0][0]+p[1][0]+p[2][0])/3.0, (p[0][1]+p[1][1]+p[2][1])/3.0, (p[0][2]+p[1][2]+p[2][2])/3.0)
+        ux, uy, uz = [p[1][k]-p[0][k] for k in range(3)]
+        vx, vy, vz = [p[2][k]-p[0][k] for k in range(3)]
+        nx, ny, nz = uy*vz-uz*vy, uz*vx-ux*vz, ux*vy-uy*vx
+        l = math.sqrt(nx*nx + ny*ny + nz*nz) or 1.0
+        o.tri_raw(matf(c, (nx/l, ny/l, nz/l)), p[0], p[1], p[2])
+
 def _smooth_nose(rings):
     """Relax the measured sections behind the lip so the cheeks beside the intake are smooth:
     averages along the ring and between neighbouring stations (the end stations stay put)."""
@@ -154,6 +174,15 @@ def camo_split(fc, c):
     if d < -0.38:
         return 'belly'
     return desert(fc)
+
+def nose_mat(c, n):
+    """Material of a nose-mesh triangle: dark grey inside the intake scoop, grey belly below
+    the chin line, desert camouflage elsewhere."""
+    if -4.80 < c[2] < -4.25 and -0.52 < c[1] < 0.0 and abs(c[0]) < 0.44 and (n[2] < -0.6 or n[1] < -0.6):
+        return 'exhaust'
+    if c[1] < -0.40:
+        return 'belly'
+    return desert(c)
 
 def paint(fc, c):
     return desert(fc)
@@ -228,7 +257,11 @@ def build_airframe():
           ( 5.00, 0.66, -0.26, 0.53, 2.6),
           ( 5.25, 0.66, -0.25, 0.51, 2.6)]
     rings = [ellipse_ring(z, YW, hw, t - YW, YW - b, N, power=pt, power_b=3.4) for z, t, b, hw, pt in st]
-    rings = [[(x, y, z) for x, y in r] for z, r in _smooth_nose(NOSE_RINGS)] + rings
+    zc, r0 = NOSE_RINGS[-1]                       # section at the cut (z -3.90): the loft starts just inside it
+    cxr = sum(p[0] for p in r0) / len(r0); cyr = sum(p[1] for p in r0) / len(r0)
+    first = [(cxr + (x - cxr)*0.96, cyr + (y - cyr)*0.96, zc - 0.09) for x, y in r0]
+    rings = [first] + rings
+    add_part(o, PARTS['nose'], nose_mat)
     loft(o, rings, camo_split, cap0='frame', cap1='metal')
     # --- flat block over the nozzles (tailplane root / fin base), ends 0.3 m behind the rear face
     tc = [(5.05, 0.47, 0.46, 0.22), (5.30, 0.47, 0.36, 0.21), (5.55, 0.47, 0.33, 0.21)]
@@ -295,11 +328,9 @@ def build_airframe():
             le, ch, y, th = wing_at(x)
             secs.append(wing_section(sgn*x, y, le, ch, th))
         loft(o, secs, wing_matf, cap0=None, cap1='sand')
-        # two underwing hardpoints per wing (4 in all), traced from the reference model:
-        # thin swept blade + slim bead along its foot + two tiny stabilising fins
-        for hx_, zf, zr, yb in ((2.1, -0.72, 0.94, -0.70), (2.9, -0.16, 1.42, -0.72)):
-            le, ch, y, th = wing_at(hx_)
-            pylon(o, sgn * hx_, y - th * 0.45 + 0.04, yb, zf, zr)
+        # two underwing hardpoints per wing (4 in all): the reference model's pylon blades
+        for pp in PARTS['pylon']:
+            add_part(o, pp, lambda c, n: 'metal', mirror=(sgn < 0))
 
     # --- tailplane (slab), mid-height on the rear fuselage, LE swept 43 deg, span 3.9 m
     for sgn in (-1, 1):
@@ -358,26 +389,14 @@ def strut(o, p0, p1, r, mat):
 
 def build_gear():
     """Gear drawn only when down, in the same reference coordinates as the airframe (OFFSET is
-    applied when written). Traced from the reference model. Wheel contact points in
+    applied when written). Decimated from the reference model; wheel contact points in
     aircraft_defs.c: nose (0,-1.55,-2.72), mains (+-1.38,-1.55,0.72)."""
     o = Obj()
-    # ---- nose gear: raked oleo, drag stay, fork with a single wheel, two lights, one side door
-    strut(o, (0.0, -0.68, -3.30), (0.0, -1.05, -3.24), 0.05, 'metal')
-    strut(o, (0.0, -0.66, -2.86), (0.0, -0.92, -3.25), 0.022, 'metal')          # drag stay
-    box(o, -0.065, 0.065, -1.16, -0.94, -3.43, -3.22, 'metal')                  # yoke
-    cylinder(o, (0.0, -1.285, -3.17), 0.215, 0.16, 'x', 10, 'tyre')
-    cylinder(o, (0.0, -1.285, -3.17), 0.07, 0.24, 'x', 6, 'metal')              # hub
-    for sx in (-1, 1):                                                          # taxi / landing lights
-        cylinder(o, (sx*0.145, -0.835, -3.38), 0.085, 0.12, 'z', 6, 'metal')
-    box(o, 0.20, 0.25, -1.22, -0.68, -2.92, -2.10, 'belly')                     # door
-    # ---- main gear (per side): vertical leg inboard of the wheel, axle stub, two brace rods,
-    # a flat door plate hanging from the wing, single wheel r 0.32 x 0.22
-    for s in (-1, 1):
-        box(o, min(s*1.09, s*1.18), max(s*1.09, s*1.18), -1.19, -0.40, 0.16, 0.34, 'metal')
-        strut(o, (s*1.19, -0.72, 0.17), (s*1.42, -0.59, 0.22), 0.02, 'metal')
-        cylinder(o, (s*1.38, -1.18, 0.27), 0.32, 0.22, 'x', 12, 'tyre')
-        cylinder(o, (s*1.38, -1.18, 0.27), 0.13, 0.26, 'x', 6, 'metal')
-        plate(o, (s*1.20, -0.42, -0.39), (s*1.20, -0.42, 0.49), (s*1.70, -0.82, 0.49), (s*1.70, -0.82, -0.39), 0.012, 'belly')
+    for p in PARTS['gear_nose']:
+        add_part(o, p, lambda c, n, m=p['mat']: m)
+    for p in PARTS['gear_main']:
+        for mir in (False, True):
+            add_part(o, p, lambda c, n, m=p['mat']: m, mirror=mir)
     return o
 
 def build_chute():
