@@ -10,6 +10,8 @@ If your SDL2 headers reject `-std=c89 -pedantic`, change it to `-std=gnu89` in t
 AROS: build the `Debug_AROS` / `Release_AROS` Code::Blocks targets (they define `__AROS__`, which selects the
 `SDL2/` include paths in `glh.h`).
 
+See `docs/PROJECT_BRIEF.md` for the project goals, constraints, steps and decisions.
+
 ## Command line
 ```
 jetsim [-r WxH | --width N --height N] [-f] [--fps N] [--novsync] [--data DIR] [--help]
