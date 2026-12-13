@@ -591,7 +591,7 @@ static void draw_hud(const App *app, const Scene *sc, const Report *rep,
     /* bottom block: two help lines, then two flight-data lines */
     y = (float)h - lsm - 2.0f;                          /* second help line */
     font_text(6.0f, y, sm, 0.9f, 0.9f, 0.9f,
-              "SPACE PAUSE  F1 REPORT  F2 WIRE  F3 FOG  F4 LIGHT  F5 VSYNC  F6 TIME  F7 DETAIL  F8 RANGE  [ ] HOUR");
+              "SPACE PAUSE  F1 REPORT  F2 WIRE  F3 FOG  F4 LIGHT  F5 VSYNC  F6 TIME  F7 DETAIL  [ ] HOUR");
     y -= lsm;
     font_text(6.0f, y, sm, 0.9f, 0.9f, 0.9f,
               "ARROWS PITCH/ROLL  A/D RUDDER  W/S THR (W AGAIN >100%=AB)  B BRAKE  G GEAR  C CAMERA  R RESTART");
@@ -1019,7 +1019,7 @@ int main(int argc, char *argv[])
         if (in.pressed[KEY_F2])    app.wire = !app.wire;
         if (in.pressed[KEY_F3])    app.fog_on = !app.fog_on;
         if (in.pressed[KEY_F7])    terrain_set_detail(&sc->terrain, (sc->terrain.detail + 1) % TERRAIN_DETAILS);
-        if (in.pressed[KEY_F8])    terrain_set_range(&sc->terrain, (sc->terrain.range + 1) % TERRAIN_RANGES);
+        /* the terrain range is fixed at VERY FAR (128 km); terrain_set_range() is kept for later */
         if (in.pressed[KEY_F4])    app.light_on = !app.light_on;
         if (in.pressed[KEY_F5])    app.vsync = plat_set_vsync(!app.vsync);
         if (in.pressed[KEY_F6])    app.tod_auto = !app.tod_auto;

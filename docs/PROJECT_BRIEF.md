@@ -59,6 +59,7 @@ Out of scope for this step: buildings, vehicles, enemies, weapons.
 - 29: LOD is threshold driven with hysteresis (split above a pixel limit, merge below 70% of it) instead of a tight budget; hard limit 10000 terrain triangles (3000/5000/7600/10000 per detail level). Flip-flops in the flight test: 0.
 - 30: map 409.6 km at 100 m spacing; the triangle cap no longer decides the LOD (it caused blinking when hit): a slow controller scales the pixel threshold to reach soft targets 2000/3000/4000/5000, 10000 stays as an emergency limit. Without any cap the test views reach 6k..58k triangles (mean ~20k at MAX).
 - 31: bug fixes. (1) Cut-off mountains with dark walls: the generator's noise was only valid for coordinates > -70 km, so the larger maps had 2500 m cliffs (noise now uses a proper floor; max neighbour step 438 m). Map files saved before this patch contain those cliffs: regenerate and save again. (2) Switching detail level overshot and hit the limit: the pixel limit is now carried over to the new level and the controller moves it gradually.
+- 32: view range fixed at 128 km (F8 key removed; `terrain_set_range()` and the 4 ranges stay in terrain.c for later). Note: the LOD aims at a triangle target whatever the range, so a shorter range gives finer terrain, not a faster frame; if ranges come back, cap the pixel threshold from below or scale the target with the range.
 
 ## Tools
 `python3 tools/gen_g91y.py` regenerates the G.91Y OBJ files from `tools/g91y_fbx_parts.json`

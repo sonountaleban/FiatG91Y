@@ -34,8 +34,8 @@ pixel threshold (hysteresis: a block split last frame merges only below 70% of i
 threshold so the triangle count settles near the target of the detail level (it moves only outside a +-25% dead band, so a
 steady view always gives the same blocks); an emergency limit (4000/6000/8000/10000) is normally not reached. Blocks outside
 the view or past the view distance are skipped; neighbours differ by one level and edge vertices are snapped, so there are no
-cracks. **F7** cycles detail LOW/MED/HIGH/MAX (soft targets 2000/3000/4000/5000 terrain triangles; steady-state worst case ~25% more) and **F8** the range VERY NEAR/NEAR/FAR/VERY FAR (16/32/64/128 km, this is also the fog end;
-fog starts at 12% of it). Defaults: MAX and VERY FAR. Colours depend only on the ground (height, slope, smooth
+cracks. **F7** cycles detail LOW/MED/HIGH/MAX (soft targets 2000/3000/4000/5000 terrain triangles; steady-state worst case ~25% more) The view range is fixed at 128 km, which is also the fog end (fog starts at 12% of it); the range
+functions (`terrain_set_range()`, 16/32/64/128 km) are kept in `terrain.c` for later. Default detail: MAX. Colours depend only on the ground (height, slope, smooth
 noise), never on the LOD level. A paused or steady view always gives the same blocks. `world_ground_height()` reads the full-resolution map.
 `tools/terrain_test.c` is a headless test (budget, cracks, files); build line is in its header.
 
@@ -63,7 +63,7 @@ hitting terrain crashes the aircraft; R restarts.
 | Space | pause |
 | F1 | GL capability report |
 | F2 / F3 / F4 / F5 / F6 | wireframe / fog / lighting / vsync / auto time of day |
-| F7 / F8 | terrain detail / terrain range (and fog distance) |
+| F7 | terrain detail |
 | [ and ] | change the hour |
 
 Joystick (optional): axis 0 roll, axis 1 pitch; buttons 0 brake, 1 gear, 2 camera, 3 afterburner (jumps between 100 % and full). Mapping constants are at the
