@@ -12,10 +12,6 @@ typedef unsigned short U16;
 
 #define M32 0xFFFFFFFFUL
 #define HALFN (TERRAIN_N / 2)
-#define SEEN_SIZE 4096                  /* power of two, > 2 * splits per frame */
-#ifndef KEEP_BONUS
-#define KEEP_BONUS 1.35f                /* a node split last frame looks this much worse than it is */
-#endif
 
 typedef struct TerrainNode {
     int   first;                 /* index of the first of 4 children, -1 = leaf */
@@ -215,10 +211,8 @@ static int work_alloc(Terrain *t)
     t->pos = (float *)malloc(sizeof(float) * 9 * (size_t)cap);
     t->nrm = (float *)malloc(sizeof(float) * 9 * (size_t)cap);
     t->col = (U8 *)malloc(12 * (size_t)cap);
-    t->seen = (unsigned long *)calloc(SEEN_SIZE, sizeof(unsigned long));
-    t->seen_prev = (unsigned long *)calloc(SEEN_SIZE, sizeof(unsigned long));
     t->leaf = (unsigned long *)malloc(sizeof(unsigned long) * TERRAIN_POOL);
-    return t->pool && t->heap && t->pos && t->nrm && t->col && t->seen && t->seen_prev && t->leaf;
+    return t->pool && t->heap && t->pos && t->nrm && t->col && t->leaf;
 }
 
 void terrain_free(Terrain *t)
@@ -226,7 +220,7 @@ void terrain_free(Terrain *t)
     if (g_cur == t) g_cur = NULL;
     pyramid_free(t);
     free(t->h); free(t->pool); free(t->heap); free(t->pos); free(t->nrm); free(t->col);
-    free(t->seen); free(t->seen_prev); free(t->leaf);
+    free(t->leaf);
     memset(t, 0, sizeof(*t));
 }
 
@@ -489,29 +483,6 @@ static unsigned long node_id(int level, int bx, int bz)
     return ((unsigned long)level << 24) | ((unsigned long)bz << 12) | (unsigned long)bx | 0x10000000UL;
 }
 
-static int seen_has(const unsigned long *tab, unsigned long id)
-{
-    unsigned long i = (id * 2654435761UL) & (SEEN_SIZE - 1);
-    while (tab[i]) {
-        if (tab[i] == id) return 1;
-        i = (i + 1) & (SEEN_SIZE - 1);
-    }
-    return 0;
-}
-
-static void seen_add(unsigned long *tab, unsigned long id)
-{
-    unsigned long i = (id * 2654435761UL) & (SEEN_SIZE - 1);
-    while (tab[i] && tab[i] != id) i = (i + 1) & (SEEN_SIZE - 1);
-    tab[i] = id;
-}
-
-/* hysteresis: blocks that were split last frame stay split unless clearly not worth it */
-static float biased_key(const Terrain *t, int level, int bx, int bz, float key)
-{
-    return seen_has(t->seen_prev, node_id(level, bx, bz)) ? key * KEEP_BONUS : key;
-}
-
 static void heap_push(Terrain *t, int id)
 {
     int i = t->nheap++, p;
@@ -591,14 +562,12 @@ static void do_split(Terrain *t, const TerrainView *v, int id, float thr)
     int q, first = t->npool;
     nd->first = first;
     t->npool += 4;
-    seen_add(t->seen, node_id(nd->level, nd->bx, nd->bz));
     for (q = 0; q < 4; q++) {
         c = &t->pool[first + q];
         c->first = -1; c->level = (short)(nd->level - 1);
         c->bx = (short)(nd->bx * 2 + (q & 1)); c->bz = (short)(nd->bz * 2 + (q >> 1));
         c->mark = 0;
         c->vis = (U8)node_eval(t, v, c->level, c->bx, c->bz, &c->key);
-        c->key = biased_key(t, c->level, c->bx, c->bz, c->key);
         if (c->vis && c->level > 0 && c->key >= thr) heap_push(t, first + q);
     }
 }
@@ -708,8 +677,6 @@ int terrain_select(Terrain *t, const TerrainView *v)
     int budget = DETAIL_TRIS[t->detail], tris, id, todo[MAXTODO], n, k, q, cost, ok, stack[TERRAIN_POOL], sp;
     float thr = DETAIL_PX[t->detail];
 
-    { unsigned long *tmp = t->seen_prev; t->seen_prev = t->seen; t->seen = tmp; }
-    memset(t->seen, 0, sizeof(unsigned long) * SEEN_SIZE);
     t->ntri = 0;
     t->npool = 1;
     t->nheap = 0;
@@ -717,7 +684,6 @@ int terrain_select(Terrain *t, const TerrainView *v)
     r = &t->pool[0];
     r->first = -1; r->level = TERRAIN_LEVELS - 1; r->bx = r->bz = 0; r->mark = 0;
     r->vis = (U8)node_eval(t, v, r->level, 0, 0, &r->key);
-    r->key = biased_key(t, r->level, 0, 0, r->key);
     if (!r->vis) return 0;
     tris = TERRAIN_NODE_TRIS;
     if (r->key >= thr) heap_push(t, 0);
@@ -739,6 +705,8 @@ int terrain_select(Terrain *t, const TerrainView *v)
             tris += cost;
         } else {
             for (k = 0; k < n; k++) t->pool[todo[k]].mark = 0;
+            break;      /* the best remaining split does not fit: stop (skipping to a cheaper, worse one
+                         * makes the choice flip from frame to frame) */
         }
     }
 

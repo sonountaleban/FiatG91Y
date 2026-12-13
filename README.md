@@ -34,8 +34,8 @@ budget; blocks outside the view or past the view distance are skipped; neighbour
 are snapped, so there are no cracks. **F7** cycles detail LOW/MED/HIGH/MAX (budget 1500/2500/3800/5000 terrain
 triangles, never more) and **F8** the range VERY NEAR/NEAR/FAR/VERY FAR (16/32/64/128 km, this is also the fog end;
 fog starts at 12% of it). Defaults: MAX and VERY FAR. Colours depend only on the ground (height, slope, smooth
-noise), never on the LOD level, and blocks that were split last frame are kept split a little longer (hysteresis),
-so LOD changes do not flicker. `world_ground_height()` reads the full-resolution map.
+noise), never on the LOD level. Splitting is strictly by priority and stops at the first split that does not fit the
+budget, so a paused or steady view always gives the same blocks. `world_ground_height()` reads the full-resolution map.
 `tools/terrain_test.c` is a headless test (budget, cracks, files); build line is in its header.
 
 ## Flying

@@ -51,7 +51,6 @@ typedef struct Terrain {
     struct TerrainNode *pool;
     int             npool, nleaf, nheap, *heap;
     int             ntri;              /* triangles built this frame */
-    unsigned long  *seen, *seen_prev;  /* nodes split this / the previous frame (hash tables) */
     unsigned long  *leaf;              /* leaves drawn this frame: level<<24 | bz<<12 | bx */
     float          *pos, *nrm;
     unsigned char  *col;

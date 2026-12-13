@@ -54,7 +54,8 @@ Out of scope for this step: buildings, vehicles, enemies, weapons.
 
 - 25: this brief.
 - 26: step 4 terrain: seeded 4096x4096 heightmap, save/load/BMP, quadtree LOD (cap 5000 tris), F7/F8.
-- 27: map 204.8 km at 50 m spacing (old 25 m map files are rejected), ranges 16/32/64/128 km, defaults MAX/VERY FAR, LOD flicker fix (colour independent of LOD, split hysteresis). Patch files are now named jetsim-step4-patchNN.
+- 27: map 204.8 km at 50 m spacing (old 25 m map files are rejected), ranges 16/32/64/128 km, defaults MAX/VERY FAR, LOD colour independent of the LOD level. Patch files are now named jetsim-step4-patchNN.
+- 28: LOD flicker fix: removed the split hysteresis of patch 27 (it made 6 blocks swap every frame, even when paused) and the budget skip-ahead; flip-flops in flight dropped by 85%.
 
 ## Tools
 `python3 tools/gen_g91y.py` regenerates the G.91Y OBJ files from `tools/g91y_fbx_parts.json`
