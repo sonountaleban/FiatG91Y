@@ -68,17 +68,23 @@ def centroid(pts):
     n = float(len(pts))
     return (sum(p[0] for p in pts)/n, sum(p[1] for p in pts)/n, sum(p[2] for p in pts)/n)
 
-def loft(o, rings, matf, cap0=None, cap1=None):
-    """Skin between consecutive rings (equal point counts). matf(face_centroid, ring_centre)
-    returns the material. cap0/cap1: material name for the end caps (None = open)."""
+def loft(o, rings, matf, cap0=None, cap1=None, clip=()):
+    """Skin between consecutive rings (equal point counts). matf(face_centroid, ring_centre, row)
+    returns the material. cap0/cap1: material name for the end caps (None = open).
+    clip: segment numbers whose quads are coloured by cutting them along the camouflage contours."""
     n = len(rings[0])
-    for r0, r1 in zip(rings[:-1], rings[1:]):
+    for s, (r0, r1) in enumerate(zip(rings[:-1], rings[1:])):
         c = centroid(r0 + r1)
         for i in range(n):
             j = (i + 1) % n
             q = (r0[i], r0[j], r1[j], r1[i])
-            m = matf(centroid(list(q)), c)
-            o.quad(m, q[0], q[1], q[2], q[3], c)
+            m = matf(centroid(list(q)), c, i)
+            if s in clip and m not in ('belly', 'exhaust', 'frame', 'metal', 'dark', 'glass'):
+                for ta, tb, tc in ((q[0], q[1], q[2]), (q[0], q[2], q[3])):
+                    ta, tb, tc = wind(ta, tb, tc, c)
+                    camo_tri(o, (ta, tb, tc))
+            else:
+                o.quad(m, q[0], q[1], q[2], q[3], c)
     for ring, cap, other in ((rings[0], cap0, rings[1]), (rings[-1], cap1, rings[-2])):
         if cap:
             c = centroid(ring)
@@ -102,24 +108,62 @@ def ellipse_ring(z, cy, hw, ht, hb, n, cx=0.0, power=2.0, power_b=None):
         pts.append((cx + x, cy + y, z))
     return pts
 
-# Nose and chin-intake sections measured from the reference model: for each station z, 16
-# (x, y) points around the outline, starting at the top and going clockwise towards +x.
-NOSE_RINGS = [
-    (-5.76, [(0.000, 0.305), (0.013, 0.306), (0.032, 0.308), (0.062, 0.301), (0.037, 0.275), (0.026, 0.264), (0.018, 0.257), (0.010, 0.250), (0.000, 0.240), (-0.010, 0.250), (-0.018, 0.257), (-0.026, 0.264), (-0.037, 0.275), (-0.062, 0.301), (-0.032, 0.308), (-0.013, 0.306)]),
-    (-5.55, [(0.000, 0.346), (0.089, 0.349), (0.162, 0.297), (0.201, 0.218), (0.212, 0.135), (0.193, 0.055), (0.148, -0.013), (0.079, -0.056), (0.000, -0.080), (-0.079, -0.056), (-0.148, -0.013), (-0.193, 0.055), (-0.212, 0.135), (-0.201, 0.218), (-0.162, 0.297), (-0.089, 0.349)]),
-    (-5.40, [(0.000, 0.376), (0.101, 0.376), (0.183, 0.316), (0.230, 0.229), (0.251, 0.133), (0.226, 0.040), (0.176, -0.042), (0.094, -0.094), (0.000, -0.114), (-0.094, -0.094), (-0.176, -0.042), (-0.226, 0.040), (-0.251, 0.133), (-0.230, 0.229), (-0.183, 0.316), (-0.101, 0.376)]),
-    (-5.00, [(0.000, 0.459), (0.127, 0.450), (0.233, 0.375), (0.306, 0.269), (0.352, 0.143), (0.308, 0.015), (0.237, -0.094), (0.124, -0.157), (0.000, -0.175), (-0.124, -0.157), (-0.237, -0.094), (-0.308, 0.015), (-0.352, 0.143), (-0.306, 0.269), (-0.233, 0.375), (-0.127, 0.450)]),
-    (-4.88, [(0.000, 0.482), (0.134, 0.471), (0.247, 0.394), (0.320, 0.279), (0.368, 0.147), (0.339, 0.006), (0.256, -0.109), (0.130, -0.167), (0.000, -0.190), (-0.130, -0.167), (-0.256, -0.109), (-0.339, 0.006), (-0.368, 0.147), (-0.320, 0.279), (-0.247, 0.394), (-0.134, 0.471)]),
-    (-4.80, [(0.000, 0.498), (0.190, 0.458), (0.312, 0.311), (0.377, 0.155), (0.366, 0.000), (0.385, -0.170), (0.395, -0.396), (0.201, -0.487), (0.000, -0.503), (-0.201, -0.487), (-0.395, -0.396), (-0.385, -0.170), (-0.366, 0.000), (-0.377, 0.155), (-0.312, 0.311), (-0.190, 0.458)]),
-    (-4.70, [(0.000, 0.519), (0.203, 0.473), (0.341, 0.325), (0.394, 0.147), (0.385, -0.016), (0.471, -0.211), (0.418, -0.434), (0.214, -0.532), (0.000, -0.552), (-0.214, -0.532), (-0.418, -0.434), (-0.471, -0.211), (-0.385, -0.016), (-0.394, 0.147), (-0.341, 0.325), (-0.203, 0.473)]),
-    (-4.45, [(0.000, 0.573), (0.220, 0.521), (0.370, 0.359), (0.432, 0.168), (0.454, -0.011), (0.524, -0.228), (0.459, -0.470), (0.235, -0.579), (0.000, -0.578), (-0.235, -0.579), (-0.459, -0.470), (-0.524, -0.228), (-0.454, -0.011), (-0.432, 0.168), (-0.370, 0.359), (-0.220, 0.521)]),
-    (-4.32, [(0.000, 0.583), (0.217, 0.515), (0.379, 0.372), (0.455, 0.180), (0.482, -0.008), (0.614, -0.262), (0.476, -0.484), (0.243, -0.594), (0.000, -0.613), (-0.243, -0.594), (-0.476, -0.484), (-0.614, -0.262), (-0.482, -0.008), (-0.455, 0.180), (-0.379, 0.372), (-0.217, 0.515)]),
-    (-4.04, [(0.000, 0.648), (0.222, 0.592), (0.373, 0.430), (0.481, 0.256), (0.526, 0.056), (0.622, -0.202), (0.531, -0.475), (0.279, -0.617), (0.000, -0.635), (-0.279, -0.617), (-0.531, -0.475), (-0.622, -0.202), (-0.526, 0.056), (-0.481, 0.256), (-0.373, 0.430), (-0.222, 0.592)]),
-    (-3.90, [(0.000, 0.681), (0.224, 0.629), (0.376, 0.464), (0.483, 0.288), (0.542, 0.088), (0.573, -0.150), (0.555, -0.468), (0.296, -0.627), (0.000, -0.646), (-0.296, -0.627), (-0.555, -0.468), (-0.573, -0.150), (-0.542, 0.088), (-0.483, 0.288), (-0.376, 0.464), (-0.224, 0.629)]),
-]
+YW = -0.12                                   # height of the widest point of the fuselage sections
+
+def radial_ring(z, cy, hw, ht, hb, phis, power=2.0, power_b=None, cx=0.0):
+    """Same super-ellipse as ellipse_ring, but sampled along rays from the section centre at the
+    given polar angles (radians, 0 = straight up, clockwise towards +x), so that every ring of the
+    fuselage has its points at the same angles as the seam ring of the nose mesh."""
+    if power_b is None:
+        power_b = power
+    pts = []
+    for ph in phis:
+        s, c = math.sin(ph), math.cos(ph)
+        h, pw = (ht, power) if c >= 0 else (hb, power_b)
+        r = (abs(s/hw)**pw + abs(c/h)**pw) ** (-1.0/pw)
+        pts.append((cx + r*s, cy + r*c, z))
+    return pts
 
 import json
 PARTS = json.load(open(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'g91y_fbx_parts.json')))
+
+# The nose mesh (reference model, cut at z -4.40) ends in an 18-point seam polygon. The fuselage loft
+# starts from exactly these points, so the two meshes share every vertex along the join.
+SEAM = [tuple(PARTS['nose']['v'][i]) for i in PARTS['nose']['seam']]
+NSEAM = len(SEAM)
+SEAM_PHI = [(math.atan2(p[0], p[1] - YW) + 2*math.pi) % (2*math.pi) for p in SEAM]
+# loft quads whose two corners both lie between 125 and 235 degrees (the underside) are the grey belly
+BELLY_ROWS = tuple(i for i in range(NSEAM)
+                   if all(125.0 <= math.degrees(SEAM_PHI[k % NSEAM]) <= 235.0 for k in (i, i + 1)))
+_belly_pts = sorted(set(k % NSEAM for i in BELLY_ROWS for k in (i, i + 1)), key=lambda k: SEAM_PHI[k])
+NOSE_BELLY_Y = 0.5 * (SEAM[_belly_pts[0]][1] + SEAM[_belly_pts[-1]][1])
+# ring points at the canopy sill (polar angle about 30 degrees, right and left)
+SHOULDER_R = min(range(NSEAM), key=lambda i: abs(math.degrees(SEAM_PHI[i]) - 29.6))
+SHOULDER_L = NSEAM - SHOULDER_R
+
+def glass_sill(z):
+    """Radius (from the section centre) of the lowest point of the reference canopy glass near z: the
+    sill line the hull has to reach so that the glass sits on it instead of floating above it."""
+    best = None
+    for part in PARTS['glass']:
+        V = part['v']
+        edges = {}
+        for t in part['t']:
+            for k in range(3):
+                a, b = t[k], t[(k + 1) % 3]
+                key = (min(a, b), max(a, b))
+                edges[key] = edges.get(key, 0) + 1
+        for (a, b), c in edges.items():
+            if c != 1:
+                continue
+            for f in (0.0, 0.25, 0.5, 0.75, 1.0):
+                p = [V[a][k] + f * (V[b][k] - V[a][k]) for k in range(3)]
+                if abs(p[2] - z) < 0.06 and abs(p[0]) > 0.2 and (best is None or p[1] < best[1]):
+                    best = p
+    return None if best is None else math.hypot(best[0], best[1] - YW)
+
+PYLONS = [(2.027, [(-0.721, -0.660), (0.938, -0.700), (0.944, -0.360), (-0.270, -0.360)]),
+          (2.880, [(-0.157, -0.657), (1.421, -0.695), (1.428, -0.360), (0.296, -0.360)])]
 
 def add_part(o, part, matf, mirror=False):
     """Add a decimated reference-model mesh (vertices + triangles, winding kept)."""
@@ -138,66 +182,127 @@ def add_part(o, part, matf, mirror=False):
         l = math.sqrt(nx*nx + ny*ny + nz*nz) or 1.0
         o.tri_raw(matf(c, (nx/l, ny/l, nz/l)), p[0], p[1], p[2])
 
-def _smooth_nose(rings):
-    """Relax the measured sections behind the lip so the cheeks beside the intake are smooth:
-    averages along the ring and between neighbouring stations (the end stations stay put)."""
-    r = [[list(p) for p in ring] for z, ring in rings]
-    zs = [z for z, ring in rings]
-    for it in range(2):
-        a = [[[p[0], p[1]] for p in ring] for ring in r]
-        for k in range(len(r)):
-            if zs[k] < -4.85:
-                continue                              # nose cone and lip front stay as measured
-            n = len(r[k])
-            for i in range(n):
-                p0, p1, p2 = a[k][i-1], a[k][i], a[k][(i+1) % n]
-                x = 0.25*p0[0] + 0.5*p1[0] + 0.25*p2[0]
-                y = 0.25*p0[1] + 0.5*p1[1] + 0.25*p2[1]
-                if 0 < k < len(r) - 1:
-                    x = 0.5*x + 0.25*(a[k-1][i][0] + a[k+1][i][0])
-                    y = 0.5*y + 0.25*(a[k-1][i][1] + a[k+1][i][1])
-                r[k][i] = [x, y]
-    return [(zs[k], [tuple(p) for p in r[k]]) for k in range(len(r))]
+CAMO_THR = 0.55
 
-def _f_main(x, y, z):
+def _f_aft(x, y, z):
+    """Camouflage field of the wings, tail and rear fuselage: smooth irregular patches."""
     return (math.sin(1.30*z + 1.4*math.sin(2.00*x + 1.4*y + 0.45*z))
             + 0.9*math.sin(1.85*x - 0.80*z + 1.7*math.sin(1.35*z + 2.4*y)))
 
-def _f_nose(x, y, z):
-    return math.sin(0.85*z + 1.1*math.sin(1.3*x + 0.9*y)) + 0.8*math.sin(1.2*x - 0.6*z + 0.9*y)
+# Forward fuselage: one designed, irregular brown patch on each flank under the canopy; the nose and the
+# intake stay sand. (centre z, centre y, half length, half height, phase); the left and right patches differ
+# a little, like hand-sprayed paint.
+PATCH_L = (-3.20, 0.10, 0.85, 0.26, 0.7)
+PATCH_R = (-3.00, 0.14, 0.70, 0.24, 1.9)
+
+def _smooth(a, b, x):
+    t = max(0.0, min(1.0, (x - a) / (b - a)))
+    return t*t*(3.0 - 2.0*t)
+
+def _patch(p, y, z):
+    cz, cy, rz, ry, ph = p
+    u = math.hypot((z - cz) / rz, (y - cy) / ry)
+    th = math.atan2((y - cy) / ry, (z - cz) / rz)
+    bound = 1.0 + 0.22*math.sin(2*th + ph) + 0.12*math.sin(3*th + 2*ph + 0.5)
+    return CAMO_THR + 1.2*(bound - u)
+
+def _f_main(x, y, z):
+    """Camouflage field: brown where it exceeds CAMO_THR. The designed patches rule the forward fuselage,
+    the old field everything from the wing root backwards (blended in between)."""
+    w = _smooth(-2.15, -1.55, z)
+    if w >= 1.0:
+        return _f_aft(x, y, z)
+    return (1.0 - w) * _patch(PATCH_R if x > 0 else PATCH_L, y, z) + w * _f_aft(x, y, z)
 
 def desert(p):
-    """Desert camouflage: irregular patches from a smooth function of the position. Ahead of the
-    cockpit it blends into larger patches (the nose mesh has long, thin triangles)."""
+    """Desert camouflage: brown or sand from the field at the position."""
     x, y, z = p
-    w = min(1.0, max(0.0, (-2.6 - z) / 1.4))        # 0 behind z -2.6, 1 ahead of z -4.0
-    f = (1.0 - w) * (_f_main(x, y, z) - 0.55) + w * (_f_nose(x, y, z) - 0.9)
-    return 'brown' if f > 0 else 'sand'
+    return 'brown' if _f_main(x, y, z) > CAMO_THR else 'sand'
 
-def camo_split(fc, c):
-    d = fc[1] - c[1]
-    if -4.92 < fc[2] < -4.74 and fc[1] < -0.10 and abs(fc[0]) < 0.40:
-        return 'exhaust'                 # the intake mouth (dark grey, not black)
-    if d < -0.38:
-        return 'belly'
+def camo_split(fc, c, row=0):
+    if row in BELLY_ROWS:
+        return 'belly'                   # the lower quads of every ring: one straight line along the fuselage
     return desert(fc)
 
-def nose_mat(c, n):
-    """Material of a nose-mesh triangle: dark grey inside the intake scoop, grey belly below
-    the chin line, desert camouflage elsewhere."""
-    if -4.80 < c[2] < -4.25 and -0.52 < c[1] < 0.0 and abs(c[0]) < 0.44 and (n[2] < -0.6 or n[1] < -0.6):
-        return 'exhaust'
-    if c[1] > 0.5 and -4.5 < c[2] < -3.8 and (abs(n[0]) > 0.7 or c[1] > 0.62):
-        return 'frame'                   # windscreen centre post
-    if c[1] < -0.40:
-        return 'belly'
-    return desert(c)
+def split_tri(p, vals):
+    """Cut triangle p (three points, CCW) along the zero level of 'vals' (one value per corner,
+    linear in between). Returns [(triangle, sign)], sign = +1 where vals >= 0. Edges shared with a
+    neighbour are cut at the same point, so the mesh stays watertight."""
+    pos = [v >= 0 for v in vals]
+    if all(pos): return [(p, 1)]
+    if not any(pos): return [(p, -1)]
+    lone = [i for i in range(3) if pos[i] != pos[(i+1) % 3] and pos[i] != pos[(i+2) % 3]][0]
+    a, b, c = p[lone], p[(lone+1) % 3], p[(lone+2) % 3]
+    va, vb, vc = vals[lone], vals[(lone+1) % 3], vals[(lone+2) % 3]
+    tb = va / (va - vb); tc = va / (va - vc)
+    ab = tuple(a[k] + tb*(b[k]-a[k]) for k in range(3))
+    ac = tuple(a[k] + tc*(c[k]-a[k]) for k in range(3))
+    sa = 1 if pos[lone] else -1
+    return [((a, ab, ac), sa), ((ab, b, c), -sa), ((ab, c, ac), -sa)]
 
-def paint(fc, c):
+def wind(a, b, c, inside):
+    """Triangle a,b,c wound so that its normal points away from the point 'inside'."""
+    ux, uy, uz = b[0]-a[0], b[1]-a[1], b[2]-a[2]
+    vx, vy, vz = c[0]-a[0], c[1]-a[1], c[2]-a[2]
+    n = (uy*vz-uz*vy, uz*vx-ux*vz, ux*vy-uy*vx)
+    fx = (a[0]+b[0]+c[0])/3.0 - inside[0]
+    fy = (a[1]+b[1]+c[1])/3.0 - inside[1]
+    fz = (a[2]+b[2]+c[2])/3.0 - inside[2]
+    return (a, c, b) if n[0]*fx + n[1]*fy + n[2]*fz < 0 else (a, b, c)
+
+def camo_tri(o, tri):
+    """Add triangle 'tri' (already wound), cut along the camouflage contour so the patches have clean
+    edges whatever the triangle size."""
+    for t2, sc in split_tri(tri, [_f_main(*q) - CAMO_THR for q in tri]):
+        if not _thin(t2):
+            o.tri_raw('brown' if sc > 0 else 'sand', t2[0], t2[1], t2[2])
+
+def _in_scoop(P):
+    """True for the triangles of the intake pocket (the dark mouth): centroid inside the pocket and
+    the face turned towards its axis. Decided once per reference triangle, so that the pieces made
+    by the colour cuts can never be mistaken for pocket faces."""
+    c = tuple(sum(q[k] for q in P) / 3.0 for k in range(3))
+    ux, uy, uz = [P[1][k]-P[0][k] for k in range(3)]
+    vx, vy, vz = [P[2][k]-P[0][k] for k in range(3)]
+    n = (uy*vz-uz*vy, uz*vx-ux*vz, ux*vy-uy*vx)
+    ln = math.sqrt(n[0]**2 + n[1]**2 + n[2]**2) or 1.0
+    n = (n[0]/ln, n[1]/ln, n[2]/ln)
+    return (abs(c[0]) < 0.42 and -0.50 < c[1] < -0.10 and -4.86 < c[2] < -4.50 and
+            c[0]*n[0] + (c[1]+0.30)*n[1] + (c[2]+4.60)*n[2] < -0.01)
+
+def _thin(t):
+    """True for a zero-width sliver (height under 0.5 mm): it can be dropped without leaving a gap."""
+    e = [math.dist(t[i], t[(i+1) % 3]) for i in range(3)]
+    ux, uy, uz = [t[1][k]-t[0][k] for k in range(3)]
+    vx, vy, vz = [t[2][k]-t[0][k] for k in range(3)]
+    cr = math.sqrt((uy*vz-uz*vy)**2 + (uz*vx-ux*vz)**2 + (ux*vy-uy*vx)**2)
+    return cr < 5e-4 * max(e)
+
+def add_nose(o):
+    """The nose/intake mesh from the reference model. Its triangles are long and irregular, so the
+    colours are applied by cutting them along clean contours (belly line, camouflage patches)."""
+    part = PARTS['nose']
+    V = part['v']
+    for t in part['t']:
+        P = tuple(tuple(V[i]) for i in t)
+        scoop = _in_scoop(P)                              # inside the intake: dark grey
+        pieces = []
+        for tri, sb in split_tri(P, [NOSE_BELLY_Y - q[1] for q in P]):
+            if sb > 0:
+                pieces.append((tri, 'belly'))
+            else:
+                for tri2, sc in split_tri(tri, [_f_main(*q) - CAMO_THR for q in tri]):
+                    pieces.append((tri2, 'brown' if sc > 0 else 'sand'))
+        # every triangle is cut like its neighbours (so no T-junctions), the scoop ones just stay dark
+        for tri, mat in pieces:
+            if not _thin(tri):
+                o.tri_raw('exhaust' if scoop else mat, tri[0], tri[1], tri[2])
+
+def paint(fc, c, row=0):
     return desert(fc)
 
 def uniform(mat):
-    return lambda fc, c: mat
+    return lambda fc, c, row=0: mat
 
 def lerp(a, b, f):
     return a + (b - a) * f
@@ -245,17 +350,15 @@ def build_airframe():
     length 11.7 m, span 9.0 m, wing LE sweep 41 deg / TE 29 deg, tailplane span 3.9 m,
     fin top 2.63 m above the axis, egg-shaped fuselage section, twin nozzles at +-0.31 m."""
     o = Obj()
-    N = 16
-    YW = -0.12                                   # height of the widest point of the fuselage
-    # --- nose, radome and chin intake: sections taken from the reference model (NOSE_RINGS)
+    # --- nose, radome and chin intake: the reference model's nose mesh (add_nose) is cut at z -4.40;
+    # the fuselage loft starts from its 18-point seam and continues with egg-shaped sections that
+    # are sampled at the same polar angles
     st = [(-3.30, 0.73, -0.69, 0.67, 2.0),
           (-2.90, 0.78, -0.72, 0.70, 1.9),
           (-2.40, 1.01, -0.73, 0.70, 1.7),      # canopy fairing: slopes down to the spine
           (-2.00, 0.98, -0.73, 0.70, 1.7),
-          (-1.60, 0.94, -0.74, 0.69, 1.7),
           (-1.20, 0.90, -0.74, 0.68, 1.8),
           (-0.80, 0.87, -0.75, 0.67, 1.9),
-          (-0.40, 0.84, -0.75, 0.67, 2.0),
           ( 0.20, 0.81, -0.75, 0.67, 2.0),
           ( 1.00, 0.77, -0.74, 0.69, 2.0),
           ( 1.90, 0.75, -0.68, 0.72, 2.0),
@@ -265,13 +368,19 @@ def build_airframe():
           ( 4.60, 0.66, -0.34, 0.58, 2.6),
           ( 5.00, 0.66, -0.26, 0.53, 2.6),
           ( 5.25, 0.66, -0.25, 0.51, 2.6)]
-    rings = [ellipse_ring(z, YW, hw, t - YW, YW - b, N, power=pt, power_b=3.4) for z, t, b, hw, pt in st]
-    zc, r0 = NOSE_RINGS[-1]                       # section at the cut (z -3.90): the loft starts just inside it
-    cxr = sum(p[0] for p in r0) / len(r0); cyr = sum(p[1] for p in r0) / len(r0)
-    first = [(cxr + (x - cxr)*0.96, cyr + (y - cyr)*0.96, zc - 0.09) for x, y in r0]
-    rings = [first] + rings
-    add_part(o, PARTS['nose'], nose_mat)
-    loft(o, rings, camo_split, cap0='frame', cap1='metal')
+    rings = [SEAM]
+    for z, t, b, hw, pt in st:
+        ring = radial_ring(z, YW, hw, t - YW, YW - b, SEAM_PHI, power=pt, power_b=3.4)
+        rs = glass_sill(min(z, -2.58)) if z < -2.3 else None      # the hood's lower edge ends at z -2.55
+        if rs is not None:                  # canopy: the shoulder reaches the glass sill (+1.2 cm)
+            for k in (SHOULDER_R, SHOULDER_L):
+                if rs + 0.012 > math.hypot(ring[k][0], ring[k][1] - YW):
+                    ph = SEAM_PHI[k]
+                    ring[k] = ((rs + 0.012) * math.sin(ph), YW + (rs + 0.012) * math.cos(ph), z)
+        rings.append(ring)
+    add_nose(o)
+    add_part(o, PARTS['posts'], lambda c, n: 'frame')        # windscreen centre posts
+    loft(o, rings, camo_split, cap1='metal', clip=(0, 1, 2, 3))
     # --- flat block over the nozzles (tailplane root / fin base), ends 0.3 m behind the rear face
     tc = [(5.05, 0.47, 0.46, 0.22), (5.30, 0.47, 0.36, 0.21), (5.55, 0.47, 0.33, 0.21)]
     rings = [ellipse_ring(z, cy, hw, hh, hh, 12, power=4.0) for z, cy, hw, hh in tc]
@@ -307,12 +416,8 @@ def build_airframe():
             ring.append((-(hw + grow)*math.cos(t), base + (ht + grow)*math.sin(t), z))
         ring.append(((hw + grow)*0.7, base, z)); ring.append((-(hw + grow)*0.7, base, z))
         return ring
-    wind = [(-4.30, 0.42, 0.24, 0.63), (-4.05, 0.46, 0.33, 0.76), (-3.85, 0.50, 0.38, 0.88),
-            (-3.72, 0.52, 0.40, 0.94)]
-    canp = [(-3.58, 0.54, 0.41, 0.99), (-3.25, 0.60, 0.43, 1.08), (-2.95, 0.64, 0.43, 1.10),
-            (-2.65, 0.66, 0.41, 1.08), (-2.43, 0.68, 0.37, 1.03)]
     # bow frame between the windscreen and the hood: a band standing proud of the glass edges
-    loft(o, [canopy_ring(-3.83, 0.52, 0.40, 0.90, 0.02), canopy_ring(-3.59, 0.54, 0.43, 0.91, 0.02)], uniform('frame'))
+    loft(o, [canopy_ring(-3.80, 0.52, 0.40, 0.90, 0.012), canopy_ring(-3.62, 0.54, 0.43, 0.91, 0.012)], uniform('frame'))
     for gp in PARTS['glass']:                      # windscreen panes and hood from the reference model
         add_part(o, gp, lambda c, n: 'glass')
 
@@ -323,7 +428,7 @@ def build_airframe():
                 (x, y + thick*0.55, zle + chord*0.35),
                 (x, y + thick*0.05, zle + chord),
                 (x, y - thick*0.45, zle + chord*0.35)]
-    def wing_matf(fc, c):
+    def wing_matf(fc, c, row=0):
         return desert(fc) if fc[1] > c[1] + 0.005 else 'belly'
     XR, XT = 0.60, 4.50
     def wing_at(x):
@@ -337,9 +442,11 @@ def build_airframe():
             le, ch, y, th = wing_at(x)
             secs.append(wing_section(sgn*x, y, le, ch, th))
         loft(o, secs, wing_matf, cap0=None, cap1='sand')
-        # two underwing hardpoints per wing (4 in all): the reference model's pylon blades
-        for pp in PARTS['pylon']:
-            add_part(o, pp, lambda c, n: 'metal', mirror=(sgn < 0))
+        # two underwing hardpoints per wing (4 in all): the reference model's pylon blades, as closed
+        # slabs 6.6 cm thick; the outline (z, y) is traced from the reference, the top is buried in the wing
+        for xc, poly in PYLONS:
+            rings = [[(sgn*xc + sx*0.033, y, z) for z, y in poly] for sx in (-1, 1)]
+            loft(o, rings, uniform('metal'), cap0='metal', cap1='metal')
 
     # --- tailplane (slab), mid-height on the rear fuselage, LE swept 43 deg, span 3.9 m
     for sgn in (-1, 1):
