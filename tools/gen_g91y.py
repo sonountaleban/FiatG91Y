@@ -141,26 +141,66 @@ NOSE_BELLY_Y = 0.5 * (SEAM[_belly_pts[0]][1] + SEAM[_belly_pts[-1]][1])
 SHOULDER_R = min(range(NSEAM), key=lambda i: abs(math.degrees(SEAM_PHI[i]) - 29.6))
 SHOULDER_L = NSEAM - SHOULDER_R
 
+def _boundary_index_loops(part):
+    """Boundary loops (lists of vertex indices) of a decimated reference mesh part."""
+    directed = set()
+    for t in part['t']:
+        for k in range(3):
+            directed.add((t[k], t[(k + 1) % 3]))
+    nxt = dict((a, b) for (a, b) in directed if (b, a) not in directed)
+    loops, seen = [], set()
+    for s0 in sorted(nxt):
+        if s0 in seen:
+            continue
+        loop, c = [s0], nxt[s0]
+        seen.add(s0)
+        while c != s0 and c in nxt and c not in seen:
+            loop.append(c)
+            seen.add(c)
+            c = nxt[c]
+        loops.append(loop)
+    return loops
+
+def _boundary_loops(part):
+    """Boundary loops of a decimated reference mesh part, as lists of points."""
+    return [[tuple(part['v'][i]) for i in loop] for loop in _boundary_index_loops(part)]
+
+GLASS = PARTS['glass']
+HOOD = max(GLASS, key=lambda p: len(p['t']))
+PANES = [p for p in GLASS if p is not HOOD]
+_HOOD_LOOP = _boundary_loops(HOOD)[0]
+
 def glass_sill(z):
     """Radius (from the section centre) of the lowest point of the reference canopy glass near z: the
     sill line the hull has to reach so that the glass sits on it instead of floating above it."""
     best = None
-    for part in PARTS['glass']:
-        V = part['v']
-        edges = {}
-        for t in part['t']:
-            for k in range(3):
-                a, b = t[k], t[(k + 1) % 3]
-                key = (min(a, b), max(a, b))
-                edges[key] = edges.get(key, 0) + 1
-        for (a, b), c in edges.items():
-            if c != 1:
-                continue
-            for f in (0.0, 0.25, 0.5, 0.75, 1.0):
-                p = [V[a][k] + f * (V[b][k] - V[a][k]) for k in range(3)]
-                if abs(p[2] - z) < 0.06 and abs(p[0]) > 0.2 and (best is None or p[1] < best[1]):
-                    best = p
+    for part in GLASS:
+        for loop in _boundary_loops(part):
+            for k in range(len(loop)):
+                p0, p1 = loop[k], loop[(k + 1) % len(loop)]
+                for f in (0.0, 0.25, 0.5, 0.75, 1.0):
+                    p = [p0[j] + f * (p1[j] - p0[j]) for j in range(3)]
+                    if abs(p[2] - z) < 0.06 and abs(p[0]) > 0.2 and (best is None or p[1] < best[1]):
+                        best = p
     return None if best is None else math.hypot(best[0], best[1] - YW)
+
+def hood_rear_r(ph):
+    """Radius (from the section centre) at which the ray at polar angle ph meets the outline of the
+    hood's rear edge (None if it misses): the rear fairing has to reach this outline."""
+    pts = sorted(((p[0], p[1]) for p in _HOOD_LOOP if p[2] > -2.60), key=lambda p: p[0])
+    dx, dy = math.sin(ph), math.cos(ph)
+    best = None
+    for (x0, y0), (x1, y1) in zip(pts[:-1], pts[1:]):
+        ex, ey = x1 - x0, y1 - (y0)
+        px, py = x0, y0 - YW
+        det = -dx * ey + dy * ex
+        if abs(det) < 1e-12:
+            continue
+        r = (-px * ey + py * ex) / det
+        u = (dx * py - dy * px) / det
+        if r > 0 and -1e-9 <= u <= 1 + 1e-9 and (best is None or r > best):
+            best = r
+    return best
 
 PYLONS = [(2.027, [(-0.721, -0.660), (0.938, -0.700), (0.944, -0.360), (-0.270, -0.360)]),
           (2.880, [(-0.157, -0.657), (1.421, -0.695), (1.428, -0.360), (0.296, -0.360)])]
@@ -345,6 +385,92 @@ def pylon(o, x, ytop, ybot, zf, zr):
              dia(zr, ybot+0.03, 0.035, 0.025)]
     loft(o, rings, uniform('metal'), cap0='metal', cap1='metal')
 
+def hull_y(o, x, z):
+    """Height of the topmost hull skin (sand, brown, belly) above the point (x, z), or None."""
+    best = None
+    for m, idx in o.f:
+        if m not in ('sand', 'brown', 'belly'):
+            continue
+        (x0, y0, z0), (x1, y1, z1), (x2, y2, z2) = [o.v[i - 1] for i in idx]
+        if z < min(z0, z1, z2) - 1e-9 or z > max(z0, z1, z2) + 1e-9:
+            continue
+        d = (z1 - z2)*(x0 - x2) + (x2 - x1)*(z0 - z2)
+        if abs(d) < 1e-12:
+            continue
+        a = ((z1 - z2)*(x - x2) + (x2 - x1)*(z - z2)) / d
+        b = ((z2 - z0)*(x - x2) + (x0 - x2)*(z - z2)) / d
+        c = 1.0 - a - b
+        if a < -1e-9 or b < -1e-9 or c < -1e-9:
+            continue
+        y = a*y0 + b*y1 + c*y2
+        if best is None or y > best:
+            best = y
+    return best
+
+def snap_glass(o):
+    """The reference glass, with the edges that rest on the fuselage (the sill, the front of the
+    windscreen, the rear edge of the hood) lowered onto the hull where they float up to 4.5 cm above it
+    (the hull is a coarse loft, the reference hull has its own frame there)."""
+    out = []
+    for part in GLASS:
+        V = [list(p) for p in part['v']]
+        for loop in _boundary_index_loops(part):
+            for i in loop:
+                x, y, z = V[i]
+                low = (abs(x) > 0.25 and y < 0.62) or z > -2.60 or (z < -4.33 and abs(x) > 0.1)
+                h = hull_y(o, x, z) if low else None
+                if h is not None and -0.045 <= h - y < 0.0:
+                    V[i][1] = h - 0.004
+        out.append({'v': V, 't': part['t']})
+    return out
+
+BOW_MAT = 'sand'                              # body colour (the checks use another name)
+
+def add_strip(o, A, B, key, inside):
+    """Strip of triangles between two chains of points (both sorted by key): closes the gap between
+    two glass edges. The vertices are the glass edge vertices, so nothing overhangs or leaves a crack.
+    All triangles get the same winding; the strip is flipped as a whole if it faces 'inside'."""
+    tris = []
+    i = j = 0
+    while i < len(A) - 1 or j < len(B) - 1:
+        if j == len(B) - 1 or (i < len(A) - 1 and key(A[i + 1]) <= key(B[j + 1])):
+            tris.append((A[i], A[i + 1], B[j]))
+            i += 1
+        else:
+            tris.append((A[i], B[j + 1], B[j]))
+            j += 1
+    facing = 0.0                              # area-weighted: thin slivers cannot decide
+    for a, b, c in tris:
+        ux, uy, uz = b[0]-a[0], b[1]-a[1], b[2]-a[2]
+        vx, vy, vz = c[0]-a[0], c[1]-a[1], c[2]-a[2]
+        n = (uy*vz-uz*vy, uz*vx-ux*vz, ux*vy-uy*vx)
+        m = centroid([a, b, c])
+        facing += n[0]*(m[0]-inside[0]) + n[1]*(m[1]-inside[1]) + n[2]*(m[2]-inside[2])
+    for a, b, c in tris:
+        o.tri_raw(BOW_MAT, a, c, b) if facing < 0 else o.tri_raw(BOW_MAT, a, b, c)
+
+def add_canopy_frame(o, glass):
+    """Thin, body-coloured frame of the reference canopy: the bow frame between the windscreen and the
+    hood and the two bars between the windscreen panes (the panes are the glass parts other than the
+    hood, centre pane first)."""
+    hood = max(glass, key=lambda p: len(p['t']))
+    panes = sorted((p for p in glass if p is not hood), key=lambda p: len(p['t']))
+    centre, sides = panes[0], panes[1:]
+    def pts(part, keep):
+        return [p for loop in _boundary_loops(part) for p in loop if keep(p)]
+    ang = lambda p: math.atan2(p[0], p[1] - YW)
+    A = []                                    # rear edge of the windscreen panes, left to right
+    for part in panes:
+        A += pts(part, lambda p: p[2] > -3.80)
+    B = pts(hood, lambda p: p[2] < -3.50)     # front edge of the hood
+    add_strip(o, sorted(A, key=ang), sorted(B, key=ang), ang, (0.0, 0.2, -3.6))
+    for sgn in (-1, 1):                       # bars between the centre pane and the side panes
+        side = [p for p in sides if sgn * sum(q[0] for q in p['v']) > 0][0]
+        P = pts(centre, lambda p: sgn * p[0] > 0.05)                       # edge of the centre pane
+        Q = pts(side, lambda p: 0.12 < sgn * p[0] < 0.19 and p[1] > 0.56 and p[2] < -3.74)   # inner edge of the side pane
+        z = lambda p: p[2]
+        add_strip(o, sorted(P, key=z), sorted(Q, key=z), z, (0.0, 0.2, -4.0))
+
 def build_airframe():
     """Proportions measured from a reference model (side, top, front, rear sections):
     length 11.7 m, span 9.0 m, wing LE sweep 41 deg / TE 29 deg, tailplane span 3.9 m,
@@ -371,15 +497,21 @@ def build_airframe():
     rings = [SEAM]
     for z, t, b, hw, pt in st:
         ring = radial_ring(z, YW, hw, t - YW, YW - b, SEAM_PHI, power=pt, power_b=3.4)
-        rs = glass_sill(min(z, -2.58)) if z < -2.3 else None      # the hood's lower edge ends at z -2.55
-        if rs is not None:                  # canopy: the shoulder reaches the glass sill (+1.2 cm)
+        if z < -2.3:
+            # canopy: the hull shoulder runs 2 cm above the glass sill, so the glass sits in it
+            rs = glass_sill(min(z, -2.58))        # (the hood's lower edge ends at z -2.55)
             for k in (SHOULDER_R, SHOULDER_L):
-                if rs + 0.012 > math.hypot(ring[k][0], ring[k][1] - YW):
+                if rs is not None and rs + 0.02 > math.hypot(ring[k][0], ring[k][1] - YW):
                     ph = SEAM_PHI[k]
-                    ring[k] = ((rs + 0.012) * math.sin(ph), YW + (rs + 0.012) * math.cos(ph), z)
+                    ring[k] = ((rs + 0.02) * math.sin(ph), YW + (rs + 0.02) * math.cos(ph), z)
+            if z > -2.5:
+                # behind the hood: the rear fairing rises to the hood's rear edge (+2.5 cm)
+                for k in range(NSEAM):
+                    rr = hood_rear_r(SEAM_PHI[k])
+                    if rr is not None and rr + 0.025 > math.hypot(ring[k][0], ring[k][1] - YW):
+                        ring[k] = ((rr + 0.025) * math.sin(SEAM_PHI[k]), YW + (rr + 0.025) * math.cos(SEAM_PHI[k]), z)
         rings.append(ring)
     add_nose(o)
-    add_part(o, PARTS['posts'], lambda c, n: 'frame')        # windscreen centre posts
     loft(o, rings, camo_split, cap1='metal', clip=(0, 1, 2, 3))
     # --- flat block over the nozzles (tailplane root / fin base), ends 0.3 m behind the rear face
     tc = [(5.05, 0.47, 0.46, 0.22), (5.30, 0.47, 0.36, 0.21), (5.55, 0.47, 0.33, 0.21)]
@@ -406,19 +538,11 @@ def build_airframe():
         for i in range(12):                                      # recessed floor
             o.tri('exhaust', D[i], D[(i+1) % 12], (cx, cyn, 5.28), (cx, cyn, 4.0))
 
-    # --- canopy: windscreen, bow frame, sliding canopy. (z, base y, half width, top y); the
-    # base is sunk into the fuselage. Heights follow the glass of the reference model.
-    def canopy_ring(z, base, hw, top, grow=0.0):
-        ht = top - base
-        ring = []
-        for i in range(9):                       # left base -> over the top -> right base
-            t = math.pi * i / 8.0
-            ring.append((-(hw + grow)*math.cos(t), base + (ht + grow)*math.sin(t), z))
-        ring.append(((hw + grow)*0.7, base, z)); ring.append((-(hw + grow)*0.7, base, z))
-        return ring
-    # bow frame between the windscreen and the hood: a band standing proud of the glass edges
-    loft(o, [canopy_ring(-3.80, 0.52, 0.40, 0.90, 0.012), canopy_ring(-3.62, 0.54, 0.43, 0.91, 0.012)], uniform('frame'))
-    for gp in PARTS['glass']:                      # windscreen panes and hood from the reference model
+    # --- canopy: the windscreen panes and the hood of the reference model, their edges resting on
+    # the hull, and a thin bow frame between them
+    glass = snap_glass(o)
+    add_canopy_frame(o, glass)
+    for gp in glass:
         add_part(o, gp, lambda c, n: 'glass')
 
     # --- wings (per side): straight leading edge (41 deg), trailing edge 29 deg, flat
