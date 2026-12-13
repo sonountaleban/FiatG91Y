@@ -579,10 +579,10 @@ static void draw_hud(const App *app, const Scene *sc, const Report *rep,
     SDL_snprintf(buf, sizeof(buf), "FPS %.1f  FRAME %.2f MS  TRIS %d  TIME %02d:%02d",
                  app->fps, app->frame_ms, tris, hh, mm);
     font_text(6.0f, 6.0f, bg, 1.0f, 1.0f, 1.0f, buf);
-    SDL_snprintf(buf, sizeof(buf), "TERRAIN DETAIL %s  RANGE %s %d KM  %d/%d TRIS",
+    SDL_snprintf(buf, sizeof(buf), "TERRAIN DETAIL %s  RANGE %s %d KM  %d TRIS (LIMIT %d)",
                  terrain_detail_name(sc->terrain.detail), terrain_range_name(sc->terrain.range),
                  (int)(terrain_range_dist(sc->terrain.range) / 1000.0f + 0.5f),
-                 sc->terrain.ntri, terrain_detail_tris(sc->terrain.detail));
+                 sc->terrain.ntri, terrain_detail_limit(sc->terrain.detail));
     font_text(6.0f, 6.0f + lbg, sm, 0.8f, 1.0f, 0.8f, buf);
 #ifdef _DEBUG
     font_text((float)w - 5.0f * 6.0f * sm - 8.0f, 6.0f + lbg, sm, 1.0f, 0.4f, 0.4f, "DEBUG");

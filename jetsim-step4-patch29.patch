@@ -1,0 +1,292 @@
+diff --git a/README.md b/README.md
+index 8be1765..049f59a 100644
+--- a/README.md
++++ b/README.md
+@@ -29,13 +29,13 @@ Without `--map` it is generated from `--seed N` (default 1; same seed = same map
+ save it). `--save-map F` writes a 32 MB binary file (32-byte header "JSMP", then little-endian 16-bit rows, z
+ increasing), `--map F` loads it, `--save-bmp F` writes an 8-bit greyscale BMP (top = north). `--map-only` saves and exits
+ without opening a window. Roughly: flat desert and hills, a few mountain ranges.
+-Drawing is a quadtree of 4x4-cell blocks (32 triangles each) chosen every frame by screen-space error under a triangle
+-budget; blocks outside the view or past the view distance are skipped; neighbours differ by one level and edge vertices
+-are snapped, so there are no cracks. **F7** cycles detail LOW/MED/HIGH/MAX (budget 1500/2500/3800/5000 terrain
+-triangles, never more) and **F8** the range VERY NEAR/NEAR/FAR/VERY FAR (16/32/64/128 km, this is also the fog end;
++Drawing is a quadtree of 4x4-cell blocks (32 triangles each) split every frame while their screen-space error is above
++the pixel limit of the detail level (with hysteresis: a block split last frame merges only below 70% of it), and never
++beyond a hard triangle limit; blocks outside the view or past the view distance are skipped; neighbours differ by one level and edge vertices
++are snapped, so there are no cracks. **F7** cycles detail LOW/MED/HIGH/MAX (typically about 1900/3000/4500/6000
++terrain triangles at the longest range, fewer when flying over flat desert; hard limits 3000/5000/7600/10000) and **F8** the range VERY NEAR/NEAR/FAR/VERY FAR (16/32/64/128 km, this is also the fog end;
+ fog starts at 12% of it). Defaults: MAX and VERY FAR. Colours depend only on the ground (height, slope, smooth
+-noise), never on the LOD level. Splitting is strictly by priority and stops at the first split that does not fit the
+-budget, so a paused or steady view always gives the same blocks. `world_ground_height()` reads the full-resolution map.
++noise), never on the LOD level. A paused or steady view always gives the same blocks. `world_ground_height()` reads the full-resolution map.
+ `tools/terrain_test.c` is a headless test (budget, cracks, files); build line is in its header.
+ 
+ ## Flying
+diff --git a/docs/PROJECT_BRIEF.md b/docs/PROJECT_BRIEF.md
+index 51e66e3..2dc6d88 100644
+--- a/docs/PROJECT_BRIEF.md
++++ b/docs/PROJECT_BRIEF.md
+@@ -32,7 +32,7 @@ Aircraft, vehicles and buildings must be easy to add as data files (OBJ + MTL).
+ Requirements from the user: map generated from a seed (never changes between launches), functions to load and
+ save it (simple binary) and to save it as a bitmap; max altitude 2500 m, flat land and hills predominant, fewer
+ mountains; 4096 x 4096 is fine; later changed to 50 m spacing = 204.8 km square (same data size, bigger map) (AROS 64-bit wants >= 1 GB, runs with a few hundred MB); terrain triangles on screen
+-capped (not beyond 5000); 4 detail levels (low, med, high, max) tied to the dynamic LOD; 4 view distances (very near,
++capped (5000 is only an indication and may be exceeded a bit, but never more than 10000 terrain triangles); 4 detail levels (low, med, high, max) tied to the dynamic LOD; 4 view distances (very near,
+ near, far, very far) tied to the fog; later set to 16/32/64/128 km with MAX detail and VERY FAR as defaults.
+ Done in patch 26: `src/terrain.*` (generator, JSMP binary, 8-bit BMP, quadtree LOD with budgeted greedy splitting,
+ frustum/range culling, crack-free vertex snapping), F7/F8 and HUD line, `tools/terrain_test.c`.
+@@ -56,6 +56,7 @@ Out of scope for this step: buildings, vehicles, enemies, weapons.
+ - 26: step 4 terrain: seeded 4096x4096 heightmap, save/load/BMP, quadtree LOD (cap 5000 tris), F7/F8.
+ - 27: map 204.8 km at 50 m spacing (old 25 m map files are rejected), ranges 16/32/64/128 km, defaults MAX/VERY FAR, LOD colour independent of the LOD level. Patch files are now named jetsim-step4-patchNN.
+ - 28: LOD flicker fix: removed the split hysteresis of patch 27 (it made 6 blocks swap every frame, even when paused) and the budget skip-ahead; flip-flops in flight dropped by 85%.
++- 29: LOD is threshold driven with hysteresis (split above a pixel limit, merge below 70% of it) instead of a tight budget; hard limit 10000 terrain triangles (3000/5000/7600/10000 per detail level). Flip-flops in the flight test: 0.
+ 
+ ## Tools
+ `python3 tools/gen_g91y.py` regenerates the G.91Y OBJ files from `tools/g91y_fbx_parts.json`
+diff --git a/src/main.c b/src/main.c
+index 037ff77..de9d9b5 100644
+--- a/src/main.c
++++ b/src/main.c
+@@ -579,10 +579,10 @@ static void draw_hud(const App *app, const Scene *sc, const Report *rep,
+     SDL_snprintf(buf, sizeof(buf), "FPS %.1f  FRAME %.2f MS  TRIS %d  TIME %02d:%02d",
+                  app->fps, app->frame_ms, tris, hh, mm);
+     font_text(6.0f, 6.0f, bg, 1.0f, 1.0f, 1.0f, buf);
+-    SDL_snprintf(buf, sizeof(buf), "TERRAIN DETAIL %s  RANGE %s %d KM  %d/%d TRIS",
++    SDL_snprintf(buf, sizeof(buf), "TERRAIN DETAIL %s  RANGE %s %d KM  %d TRIS (LIMIT %d)",
+                  terrain_detail_name(sc->terrain.detail), terrain_range_name(sc->terrain.range),
+                  (int)(terrain_range_dist(sc->terrain.range) / 1000.0f + 0.5f),
+-                 sc->terrain.ntri, terrain_detail_tris(sc->terrain.detail));
++                 sc->terrain.ntri, terrain_detail_limit(sc->terrain.detail));
+     font_text(6.0f, 6.0f + lbg, sm, 0.8f, 1.0f, 0.8f, buf);
+ #ifdef _DEBUG
+     font_text((float)w - 5.0f * 6.0f * sm - 8.0f, 6.0f + lbg, sm, 1.0f, 0.4f, 0.4f, "DEBUG");
+diff --git a/src/terrain.c b/src/terrain.c
+index 89fbeda..79da079 100644
+--- a/src/terrain.c
++++ b/src/terrain.c
+@@ -12,6 +12,7 @@ typedef unsigned short U16;
+ 
+ #define M32 0xFFFFFFFFUL
+ #define HALFN (TERRAIN_N / 2)
++#define KEEP_FACTOR 1.43f               /* 1 / 0.7: hysteresis for blocks split last frame */
+ 
+ typedef struct TerrainNode {
+     int   first;                 /* index of the first of 4 children, -1 = leaf */
+@@ -23,8 +24,12 @@ typedef struct TerrainNode {
+ static const Terrain *g_cur = NULL;
+ 
+ static const char *DETAIL_NAME[TERRAIN_DETAILS] = { "LOW", "MED", "HIGH", "MAX" };
+-static const int   DETAIL_TRIS[TERRAIN_DETAILS] = { 1500, 2500, 3800, TERRAIN_MAX_TRIS };
+-static const float DETAIL_PX[TERRAIN_DETAILS]   = { 4.0f, 3.0f, 2.0f, 1.2f };
++static const int   DETAIL_TRIS[TERRAIN_DETAILS] = { 1500, 2500, 3800, 5000 };      /* typical */
++static const int   DETAIL_LIMIT[TERRAIN_DETAILS] = { 3000, 5000, 7600, TERRAIN_MAX_TRIS };
++#ifndef PXS
++#define PXS 34.0f, 25.0f, 17.0f, 12.0f   /* pixel error limits LOW..MAX, tuned for typical counts near DETAIL_TRIS */
++#endif
++static const float DETAIL_PX[TERRAIN_DETAILS]   = { PXS };
+ static const char *RANGE_NAME[TERRAIN_RANGES] = { "VERY NEAR", "NEAR", "FAR", "VERY FAR" };
+ static const float RANGE_DIST[TERRAIN_RANGES] = { 16000.0f, 32000.0f, 64000.0f, 128000.0f };
+ 
+@@ -212,7 +217,9 @@ static int work_alloc(Terrain *t)
+     t->nrm = (float *)malloc(sizeof(float) * 9 * (size_t)cap);
+     t->col = (U8 *)malloc(12 * (size_t)cap);
+     t->leaf = (unsigned long *)malloc(sizeof(unsigned long) * TERRAIN_POOL);
+-    return t->pool && t->heap && t->pos && t->nrm && t->col && t->leaf;
++    t->seen = (unsigned long *)calloc(TERRAIN_SEEN, sizeof(unsigned long));
++    t->seen_prev = (unsigned long *)calloc(TERRAIN_SEEN, sizeof(unsigned long));
++    return t->pool && t->heap && t->pos && t->nrm && t->col && t->leaf && t->seen && t->seen_prev;
+ }
+ 
+ void terrain_free(Terrain *t)
+@@ -220,7 +227,7 @@ void terrain_free(Terrain *t)
+     if (g_cur == t) g_cur = NULL;
+     pyramid_free(t);
+     free(t->h); free(t->pool); free(t->heap); free(t->pos); free(t->nrm); free(t->col);
+-    free(t->leaf);
++    free(t->leaf); free(t->seen); free(t->seen_prev);
+     memset(t, 0, sizeof(*t));
+ }
+ 
+@@ -413,6 +420,7 @@ void terrain_set_detail(Terrain *t, int d) { t->detail = (int)m_clampf((float)d,
+ void terrain_set_range(Terrain *t, int r)  { t->range = (int)m_clampf((float)r, 0.0f, (float)(TERRAIN_RANGES - 1)); }
+ const char *terrain_detail_name(int d) { return DETAIL_NAME[(int)m_clampf((float)d, 0.0f, 3.0f)]; }
+ const char *terrain_range_name(int r)  { return RANGE_NAME[(int)m_clampf((float)r, 0.0f, 3.0f)]; }
++int   terrain_detail_limit(int d) { return DETAIL_LIMIT[(int)m_clampf((float)d, 0.0f, 3.0f)]; }
+ int   terrain_detail_tris(int d) { return DETAIL_TRIS[(int)m_clampf((float)d, 0.0f, 3.0f)]; }
+ float terrain_range_dist(int r) { return RANGE_DIST[(int)m_clampf((float)r, 0.0f, 3.0f)]; }
+ 
+@@ -483,6 +491,29 @@ static unsigned long node_id(int level, int bx, int bz)
+     return ((unsigned long)level << 24) | ((unsigned long)bz << 12) | (unsigned long)bx | 0x10000000UL;
+ }
+ 
++static int seen_has(const unsigned long *tab, unsigned long id)
++{
++    unsigned long i = (id * 2654435761UL) & (TERRAIN_SEEN - 1);
++    while (tab[i]) {
++        if (tab[i] == id) return 1;
++        i = (i + 1) & (TERRAIN_SEEN - 1);
++    }
++    return 0;
++}
++
++static void seen_add(unsigned long *tab, unsigned long id)
++{
++    unsigned long i = (id * 2654435761UL) & (TERRAIN_SEEN - 1);
++    while (tab[i] && tab[i] != id) i = (i + 1) & (TERRAIN_SEEN - 1);
++    tab[i] = id;
++}
++
++/* a block that was split last frame is allowed to be worse than the threshold by 30% before it merges */
++static float biased_key(const Terrain *t, int level, int bx, int bz, float key)
++{
++    return seen_has(t->seen_prev, node_id(level, bx, bz)) ? key * KEEP_FACTOR : key;
++}
++
+ static void heap_push(Terrain *t, int id)
+ {
+     int i = t->nheap++, p;
+@@ -562,12 +593,14 @@ static void do_split(Terrain *t, const TerrainView *v, int id, float thr)
+     int q, first = t->npool;
+     nd->first = first;
+     t->npool += 4;
++    seen_add(t->seen, node_id(nd->level, nd->bx, nd->bz));
+     for (q = 0; q < 4; q++) {
+         c = &t->pool[first + q];
+         c->first = -1; c->level = (short)(nd->level - 1);
+         c->bx = (short)(nd->bx * 2 + (q & 1)); c->bz = (short)(nd->bz * 2 + (q >> 1));
+         c->mark = 0;
+         c->vis = (U8)node_eval(t, v, c->level, c->bx, c->bz, &c->key);
++        c->key = biased_key(t, c->level, c->bx, c->bz, c->key);
+         if (c->vis && c->level > 0 && c->key >= thr) heap_push(t, first + q);
+     }
+ }
+@@ -674,9 +707,11 @@ static void emit_leaf(Terrain *t, const TerrainNode *nd)
+ int terrain_select(Terrain *t, const TerrainView *v)
+ {
+     TerrainNode *r;
+-    int budget = DETAIL_TRIS[t->detail], tris, id, todo[MAXTODO], n, k, q, cost, ok, stack[TERRAIN_POOL], sp;
++    int budget = DETAIL_LIMIT[t->detail], tris, id, todo[MAXTODO], n, k, q, cost, ok, stack[TERRAIN_POOL], sp;
+     float thr = DETAIL_PX[t->detail];
+ 
++    { unsigned long *tmp = t->seen_prev; t->seen_prev = t->seen; t->seen = tmp; }
++    memset(t->seen, 0, sizeof(unsigned long) * TERRAIN_SEEN);
+     t->ntri = 0;
+     t->npool = 1;
+     t->nheap = 0;
+@@ -684,6 +719,7 @@ int terrain_select(Terrain *t, const TerrainView *v)
+     r = &t->pool[0];
+     r->first = -1; r->level = TERRAIN_LEVELS - 1; r->bx = r->bz = 0; r->mark = 0;
+     r->vis = (U8)node_eval(t, v, r->level, 0, 0, &r->key);
++    r->key = biased_key(t, r->level, 0, 0, r->key);
+     if (!r->vis) return 0;
+     tris = TERRAIN_NODE_TRIS;
+     if (r->key >= thr) heap_push(t, 0);
+@@ -717,7 +753,7 @@ int terrain_select(Terrain *t, const TerrainView *v)
+         TerrainNode *nd = &t->pool[stack[--sp]];
+         if (!nd->vis) continue;
+         if (nd->first < 0) {
+-            if (t->ntri + TERRAIN_NODE_TRIS <= TERRAIN_MAX_TRIS + TERRAIN_NODE_TRIS) {
++            if (t->ntri + TERRAIN_NODE_TRIS <= TERRAIN_MAX_TRIS) {
+                 emit_leaf(t, nd);
+                 t->leaf[t->nleaf++] = node_id(nd->level, nd->bx, nd->bz);
+             }
+diff --git a/src/terrain.h b/src/terrain.h
+index 84305c0..4d8a08b 100644
+--- a/src/terrain.h
++++ b/src/terrain.h
+@@ -6,8 +6,9 @@
+  * the edge height is continued.
+  *
+  * Drawing: a quadtree of 4x4-cell blocks (32 triangles each). Every frame the tree
+- * is split greedily, largest screen-space error first, until the triangle budget of
+- * the detail level is used or all errors are below its pixel threshold. Blocks
++ * is split greedily, largest screen-space error first, while the error is above the
++ * pixel threshold of the detail level (a block that was split last frame stays split down to
++ * 70% of that threshold, so the choice does not flicker) and the triangle limit is not hit. Blocks
+  * outside the view or beyond the view distance are skipped. Neighbouring blocks differ
+  * by at most one level and the finer side snaps its edge vertices to the coarser edge,
+  * so there are no cracks and no skirts. */
+@@ -24,7 +25,8 @@
+ #define TERRAIN_BLOCK    4             /* cells per block side at every level */
+ #define TERRAIN_LEVELS   11            /* level 0 = 50 m cells ... level 10 = the whole map */
+ #define TERRAIN_NODE_TRIS (TERRAIN_BLOCK * TERRAIN_BLOCK * 2)
+-#define TERRAIN_MAX_TRIS 5000          /* never more terrain triangles than this */
++#define TERRAIN_MAX_TRIS 10000         /* hard limit: never more terrain triangles than this */
++#define TERRAIN_SEEN     8192          /* hash table size for the split memory */
+ #define TERRAIN_POOL     2048          /* quadtree nodes per frame */
+ 
+ #define TERRAIN_DETAILS  4             /* LOW MED HIGH MAX */
+@@ -51,6 +53,7 @@ typedef struct Terrain {
+     struct TerrainNode *pool;
+     int             npool, nleaf, nheap, *heap;
+     int             ntri;              /* triangles built this frame */
++    unsigned long  *seen, *seen_prev;  /* blocks split this / the previous frame (hash tables) */
+     unsigned long  *leaf;              /* leaves drawn this frame: level<<24 | bz<<12 | bx */
+     float          *pos, *nrm;
+     unsigned char  *col;
+@@ -74,7 +77,8 @@ void  terrain_set_detail(Terrain *t, int d);
+ void  terrain_set_range(Terrain *t, int r);
+ const char *terrain_detail_name(int d);
+ const char *terrain_range_name(int r);
+-int   terrain_detail_tris(int d);              /* triangle budget */
++int   terrain_detail_tris(int d);              /* typical (target) triangle count of the detail level */
++int   terrain_detail_limit(int d);             /* most triangles this level may use (<= TERRAIN_MAX_TRIS) */
+ float terrain_range_dist(int r);               /* metres */
+ 
+ /* Choose the blocks and build their triangles (no OpenGL). Returns the triangle count. */
+diff --git a/tools/terrain_test.c b/tools/terrain_test.c
+index e9f175a..c6353ed 100644
+--- a/tools/terrain_test.c
++++ b/tools/terrain_test.c
+@@ -44,7 +44,7 @@ int main(int argc, char **argv)
+     clock_t c0 = clock();
+     int r, d, i, hist[10], maxt = 0, bad = 0, nviews = 0;
+     TerrainView v;
+-    float x, mx = 0, sum = 0;
++    float x, mx = 0, sum = 0, peakx = 0, peaky = 0, peakz = 0;
+ 
+     if (!terrain_generate(&t, 1UL)) { printf("gen failed\n"); return 1; }
+     printf("generate: %.2f s\n", (double)(clock() - c0) / CLOCKS_PER_SEC);
+@@ -54,7 +54,8 @@ int main(int argc, char **argv)
+     for (i = 0; i < TERRAIN_N * TERRAIN_N; i += 7) {
+         float h = t.h[i] * t.scale;
+         hist[(int)(h / 250.0f) > 9 ? 9 : (int)(h / 250.0f)]++;
+-        sum += 1; if (h > mx) mx = h;
++        sum += 1;
++        if (h > mx) { mx = h; peakx = (float)(i % TERRAIN_N - TERRAIN_N / 2) * TERRAIN_CELL; peakz = (float)(i / TERRAIN_N - TERRAIN_N / 2) * TERRAIN_CELL; peaky = 0; }
+     }
+     printf("max %.0f m; share per 250 m band:", mx);
+     for (i = 0; i < 10; i++) printf(" %.1f%%", 100.0 * hist[i] / sum);
+@@ -73,9 +74,18 @@ int main(int argc, char **argv)
+         for (d = 0; d < TERRAIN_DETAILS; d++) {
+             int worst = 0, wsum = 0, nn = 0;
+             terrain_set_range(&t, r); terrain_set_detail(&t, d);
+-            for (x = 0; x < 12; x++) {
+-                Vec3 eye = v3(-3000.0f + 900.0f * x, 60.0f + 400.0f * (x - 4 > 0 ? x - 4 : 0), 1200.0f - 500.0f * x);
+-                view(&v, eye, 0.5f * x, -0.05f * x);
++            for (x = 0; x < 24; x++) {
++                Vec3 eye;
++                if (x < 12) {
++                    eye = v3(-3000.0f + 900.0f * x, 60.0f + 400.0f * (x - 4 > 0 ? x - 4 : 0), 1200.0f - 500.0f * x);
++                    view(&v, eye, 0.5f * x, -0.05f * x);
++                } else {                         /* looking at the highest peak from 4 distances, low and high */
++                    float dist = 4000.0f * (float)(1 << ((int)x % 4)), alt = ((int)x % 8) < 4 ? 200.0f : 3500.0f;
++                    eye = v3(peakx - dist * 0.7f, peaky + alt, peakz + dist * 0.7f);
++                    view(&v, eye, 0.7854f, -0.05f);
++                    eye.y = terrain_height(eye.x, eye.z) + alt;
++                    v.eye = eye;
++                }
+                 terrain_select(&t, &v);
+                 if (t.ntri > worst) worst = t.ntri;
+                 wsum += t.ntri; nn++;
+@@ -83,8 +93,8 @@ int main(int argc, char **argv)
+                 nviews++;
+                 if (r == 1 && d == 2 && ((int)x % 4) == 0) bad += cracks(&t);
+             }
+-            printf("range %-9s detail %-4s: budget %d, worst %d, mean %d\n", terrain_range_name(r),
+-                   terrain_detail_name(d), terrain_detail_tris(d), worst, wsum / nn);
++            printf("range %-9s detail %-4s: target %d, limit %d, worst %d, mean %d\n", terrain_range_name(r),
++                   terrain_detail_name(d), terrain_detail_tris(d), terrain_detail_limit(d), worst, wsum / nn);
+         }
+     }
+     {   /* stability: static view must not change; flight path: count leaves that come back within 10 frames */

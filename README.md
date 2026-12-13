@@ -29,13 +29,13 @@ Without `--map` it is generated from `--seed N` (default 1; same seed = same map
 save it). `--save-map F` writes a 32 MB binary file (32-byte header "JSMP", then little-endian 16-bit rows, z
 increasing), `--map F` loads it, `--save-bmp F` writes an 8-bit greyscale BMP (top = north). `--map-only` saves and exits
 without opening a window. Roughly: flat desert and hills, a few mountain ranges.
-Drawing is a quadtree of 4x4-cell blocks (32 triangles each) chosen every frame by screen-space error under a triangle
-budget; blocks outside the view or past the view distance are skipped; neighbours differ by one level and edge vertices
-are snapped, so there are no cracks. **F7** cycles detail LOW/MED/HIGH/MAX (budget 1500/2500/3800/5000 terrain
-triangles, never more) and **F8** the range VERY NEAR/NEAR/FAR/VERY FAR (16/32/64/128 km, this is also the fog end;
+Drawing is a quadtree of 4x4-cell blocks (32 triangles each) split every frame while their screen-space error is above
+the pixel limit of the detail level (with hysteresis: a block split last frame merges only below 70% of it), and never
+beyond a hard triangle limit; blocks outside the view or past the view distance are skipped; neighbours differ by one level and edge vertices
+are snapped, so there are no cracks. **F7** cycles detail LOW/MED/HIGH/MAX (typically about 1900/3000/4500/6000
+terrain triangles at the longest range, fewer when flying over flat desert; hard limits 3000/5000/7600/10000) and **F8** the range VERY NEAR/NEAR/FAR/VERY FAR (16/32/64/128 km, this is also the fog end;
 fog starts at 12% of it). Defaults: MAX and VERY FAR. Colours depend only on the ground (height, slope, smooth
-noise), never on the LOD level. Splitting is strictly by priority and stops at the first split that does not fit the
-budget, so a paused or steady view always gives the same blocks. `world_ground_height()` reads the full-resolution map.
+noise), never on the LOD level. A paused or steady view always gives the same blocks. `world_ground_height()` reads the full-resolution map.
 `tools/terrain_test.c` is a headless test (budget, cracks, files); build line is in its header.
 
 ## Flying

@@ -6,8 +6,9 @@
  * the edge height is continued.
  *
  * Drawing: a quadtree of 4x4-cell blocks (32 triangles each). Every frame the tree
- * is split greedily, largest screen-space error first, until the triangle budget of
- * the detail level is used or all errors are below its pixel threshold. Blocks
+ * is split greedily, largest screen-space error first, while the error is above the
+ * pixel threshold of the detail level (a block that was split last frame stays split down to
+ * 70% of that threshold, so the choice does not flicker) and the triangle limit is not hit. Blocks
  * outside the view or beyond the view distance are skipped. Neighbouring blocks differ
  * by at most one level and the finer side snaps its edge vertices to the coarser edge,
  * so there are no cracks and no skirts. */
@@ -24,7 +25,8 @@
 #define TERRAIN_BLOCK    4             /* cells per block side at every level */
 #define TERRAIN_LEVELS   11            /* level 0 = 50 m cells ... level 10 = the whole map */
 #define TERRAIN_NODE_TRIS (TERRAIN_BLOCK * TERRAIN_BLOCK * 2)
-#define TERRAIN_MAX_TRIS 5000          /* never more terrain triangles than this */
+#define TERRAIN_MAX_TRIS 10000         /* hard limit: never more terrain triangles than this */
+#define TERRAIN_SEEN     8192          /* hash table size for the split memory */
 #define TERRAIN_POOL     2048          /* quadtree nodes per frame */
 
 #define TERRAIN_DETAILS  4             /* LOW MED HIGH MAX */
@@ -51,6 +53,7 @@ typedef struct Terrain {
     struct TerrainNode *pool;
     int             npool, nleaf, nheap, *heap;
     int             ntri;              /* triangles built this frame */
+    unsigned long  *seen, *seen_prev;  /* blocks split this / the previous frame (hash tables) */
     unsigned long  *leaf;              /* leaves drawn this frame: level<<24 | bz<<12 | bx */
     float          *pos, *nrm;
     unsigned char  *col;
@@ -74,7 +77,8 @@ void  terrain_set_detail(Terrain *t, int d);
 void  terrain_set_range(Terrain *t, int r);
 const char *terrain_detail_name(int d);
 const char *terrain_range_name(int r);
-int   terrain_detail_tris(int d);              /* triangle budget */
+int   terrain_detail_tris(int d);              /* typical (target) triangle count of the detail level */
+int   terrain_detail_limit(int d);             /* most triangles this level may use (<= TERRAIN_MAX_TRIS) */
 float terrain_range_dist(int r);               /* metres */
 
 /* Choose the blocks and build their triangles (no OpenGL). Returns the triangle count. */

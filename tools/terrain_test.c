@@ -44,7 +44,7 @@ int main(int argc, char **argv)
     clock_t c0 = clock();
     int r, d, i, hist[10], maxt = 0, bad = 0, nviews = 0;
     TerrainView v;
-    float x, mx = 0, sum = 0;
+    float x, mx = 0, sum = 0, peakx = 0, peaky = 0, peakz = 0;
 
     if (!terrain_generate(&t, 1UL)) { printf("gen failed\n"); return 1; }
     printf("generate: %.2f s\n", (double)(clock() - c0) / CLOCKS_PER_SEC);
@@ -54,7 +54,8 @@ int main(int argc, char **argv)
     for (i = 0; i < TERRAIN_N * TERRAIN_N; i += 7) {
         float h = t.h[i] * t.scale;
         hist[(int)(h / 250.0f) > 9 ? 9 : (int)(h / 250.0f)]++;
-        sum += 1; if (h > mx) mx = h;
+        sum += 1;
+        if (h > mx) { mx = h; peakx = (float)(i % TERRAIN_N - TERRAIN_N / 2) * TERRAIN_CELL; peakz = (float)(i / TERRAIN_N - TERRAIN_N / 2) * TERRAIN_CELL; peaky = 0; }
     }
     printf("max %.0f m; share per 250 m band:", mx);
     for (i = 0; i < 10; i++) printf(" %.1f%%", 100.0 * hist[i] / sum);
@@ -73,9 +74,18 @@ int main(int argc, char **argv)
         for (d = 0; d < TERRAIN_DETAILS; d++) {
             int worst = 0, wsum = 0, nn = 0;
             terrain_set_range(&t, r); terrain_set_detail(&t, d);
-            for (x = 0; x < 12; x++) {
-                Vec3 eye = v3(-3000.0f + 900.0f * x, 60.0f + 400.0f * (x - 4 > 0 ? x - 4 : 0), 1200.0f - 500.0f * x);
-                view(&v, eye, 0.5f * x, -0.05f * x);
+            for (x = 0; x < 24; x++) {
+                Vec3 eye;
+                if (x < 12) {
+                    eye = v3(-3000.0f + 900.0f * x, 60.0f + 400.0f * (x - 4 > 0 ? x - 4 : 0), 1200.0f - 500.0f * x);
+                    view(&v, eye, 0.5f * x, -0.05f * x);
+                } else {                         /* looking at the highest peak from 4 distances, low and high */
+                    float dist = 4000.0f * (float)(1 << ((int)x % 4)), alt = ((int)x % 8) < 4 ? 200.0f : 3500.0f;
+                    eye = v3(peakx - dist * 0.7f, peaky + alt, peakz + dist * 0.7f);
+                    view(&v, eye, 0.7854f, -0.05f);
+                    eye.y = terrain_height(eye.x, eye.z) + alt;
+                    v.eye = eye;
+                }
                 terrain_select(&t, &v);
                 if (t.ntri > worst) worst = t.ntri;
                 wsum += t.ntri; nn++;
@@ -83,8 +93,8 @@ int main(int argc, char **argv)
                 nviews++;
                 if (r == 1 && d == 2 && ((int)x % 4) == 0) bad += cracks(&t);
             }
-            printf("range %-9s detail %-4s: budget %d, worst %d, mean %d\n", terrain_range_name(r),
-                   terrain_detail_name(d), terrain_detail_tris(d), worst, wsum / nn);
+            printf("range %-9s detail %-4s: target %d, limit %d, worst %d, mean %d\n", terrain_range_name(r),
+                   terrain_detail_name(d), terrain_detail_tris(d), terrain_detail_limit(d), worst, wsum / nn);
         }
     }
     {   /* stability: static view must not change; flight path: count leaves that come back within 10 frames */
