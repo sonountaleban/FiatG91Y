@@ -86,23 +86,24 @@ int main(int argc, char **argv)
                     eye.y = terrain_height(eye.x, eye.z) + alt;
                     v.eye = eye;
                 }
-                terrain_select(&t, &v);
+                for (i = 0; i < 200; i++) terrain_select(&t, &v);          /* let the controller settle */
                 if (t.ntri > worst) worst = t.ntri;
                 wsum += t.ntri; nn++;
                 if (t.ntri > maxt) maxt = t.ntri;
                 nviews++;
                 if (r == 1 && d == 2 && ((int)x % 4) == 0) bad += cracks(&t);
             }
-            printf("range %-9s detail %-4s: target %d, limit %d, worst %d, mean %d\n", terrain_range_name(r),
+            printf("range %-9s detail %-4s: target %d, limit %d, worst %d, mean %d (settled)\n", terrain_range_name(r),
                    terrain_detail_name(d), terrain_detail_tris(d), terrain_detail_limit(d), worst, wsum / nn);
         }
     }
     {   /* stability: static view must not change; flight path: count leaves that come back within 10 frames */
         static unsigned long hist[10][TERRAIN_POOL];
-        int hn[10], f, a, b, k, changed = 0, total = 0, flips = 0, stat_changes = 0;
+        int hn[10], f, a, b, k, changed = 0, total = 0, flips = 0, stat_changes = 0, tmin = 99999, tmax = 0;
         memset(hn, 0, sizeof(hn));
         terrain_set_range(&t, 3); terrain_set_detail(&t, 3);
         view(&v, v3(6000.0f, terrain_height(6000.0f, -9000.0f) + 250.0f, -9000.0f), 0.5f, -0.1f);
+        for (f = 0; f < 200; f++) terrain_select(&t, &v);    /* settle the controller */
         for (f = 0; f < 30; f++) {                       /* static view */
             terrain_select(&t, &v);
             if (f > 0) for (a = 0; a < t.nleaf; a++) {
@@ -118,6 +119,8 @@ int main(int argc, char **argv)
             Vec3 eye = v3(px, terrain_height(px, pz) + 150.0f + 100.0f * m_sin(ang * 3.0f), pz);
             view(&v, eye, 0.4f * m_sin(ang * 2.0f), -0.04f);
             terrain_select(&t, &v);
+            if (t.ntri < tmin) tmin = t.ntri;
+            if (t.ntri > tmax) tmax = t.ntri;
             if (f > 0) {
                 for (a = 0; a < t.nleaf; a++) {
                     for (b = 0; b < hn[0]; b++) if (hist[0][b] == t.leaf[a]) break;
@@ -135,8 +138,8 @@ int main(int argc, char **argv)
             for (k = 9; k > 0; k--) { memcpy(hist[k], hist[k - 1], sizeof(hist[0])); hn[k] = hn[k - 1]; }
             memcpy(hist[0], t.leaf, sizeof(unsigned long) * (size_t)t.nleaf); hn[0] = t.nleaf;
         }
-        printf("static view: %d leaf changes in 29 frames; flight: %d new leaves of %d (%.2f%%/frame), %d came back within 10 frames\n",
-               stat_changes, changed, total, 100.0 * changed / total, flips);
+        printf("static view: %d leaf changes in 29 frames; flight: %d new leaves of %d (%.2f%%/frame), %d came back within 10 frames; triangles %d..%d\n",
+               stat_changes, changed, total, 100.0 * changed / total, flips, tmin, tmax);
     }
     printf("max tris in any view: %d (limit %d); crack count: %d\n", maxt, TERRAIN_MAX_TRIS, bad);
     terrain_free(&t);

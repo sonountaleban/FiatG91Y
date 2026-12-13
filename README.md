@@ -24,16 +24,17 @@ The frame cap is independent of vsync because some drivers (AROS) ignore the vsy
 Software rendering is fill-rate bound: use a smaller resolution first (e.g. `-r 320x240`).
 
 ## Terrain (step 4)
-The map is 4096 x 4096 samples, 50 m apart (204.8 km square), 16-bit heights 0..2500 m, the airfield in the middle.
+The map is 4096 x 4096 samples, 100 m apart (409.6 km square), 16-bit heights 0..2500 m, the airfield in the middle.
 Without `--map` it is generated from `--seed N` (default 1; same seed = same map; takes a few seconds on a PC, so
 save it). `--save-map F` writes a 32 MB binary file (32-byte header "JSMP", then little-endian 16-bit rows, z
 increasing), `--map F` loads it, `--save-bmp F` writes an 8-bit greyscale BMP (top = north). `--map-only` saves and exits
 without opening a window. Roughly: flat desert and hills, a few mountain ranges.
-Drawing is a quadtree of 4x4-cell blocks (32 triangles each) split every frame while their screen-space error is above
-the pixel limit of the detail level (with hysteresis: a block split last frame merges only below 70% of it), and never
-beyond a hard triangle limit; blocks outside the view or past the view distance are skipped; neighbours differ by one level and edge vertices
-are snapped, so there are no cracks. **F7** cycles detail LOW/MED/HIGH/MAX (typically about 1900/3000/4500/6000
-terrain triangles at the longest range, fewer when flying over flat desert; hard limits 3000/5000/7600/10000) and **F8** the range VERY NEAR/NEAR/FAR/VERY FAR (16/32/64/128 km, this is also the fog end;
+Drawing is a quadtree of 4x4-cell blocks (32 triangles each) split every frame while their screen-space error is above a
+pixel threshold (hysteresis: a block split last frame merges only below 70% of it). A slow controller scales that
+threshold so the triangle count settles near the target of the detail level (it moves only outside a +-25% dead band, so a
+steady view always gives the same blocks); an emergency limit (4000/6000/8000/10000) is normally not reached. Blocks outside
+the view or past the view distance are skipped; neighbours differ by one level and edge vertices are snapped, so there are no
+cracks. **F7** cycles detail LOW/MED/HIGH/MAX (soft targets 2000/3000/4000/5000 terrain triangles; steady-state worst case ~25% more) and **F8** the range VERY NEAR/NEAR/FAR/VERY FAR (16/32/64/128 km, this is also the fog end;
 fog starts at 12% of it). Defaults: MAX and VERY FAR. Colours depend only on the ground (height, slope, smooth
 noise), never on the LOD level. A paused or steady view always gives the same blocks. `world_ground_height()` reads the full-resolution map.
 `tools/terrain_test.c` is a headless test (budget, cracks, files); build line is in its header.

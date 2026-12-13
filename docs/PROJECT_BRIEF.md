@@ -31,8 +31,8 @@ Aircraft, vehicles and buildings must be easy to add as data files (OBJ + MTL).
 ## Step 4 - terrain and optimisation (current focus)
 Requirements from the user: map generated from a seed (never changes between launches), functions to load and
 save it (simple binary) and to save it as a bitmap; max altitude 2500 m, flat land and hills predominant, fewer
-mountains; 4096 x 4096 is fine; later changed to 50 m spacing = 204.8 km square (same data size, bigger map) (AROS 64-bit wants >= 1 GB, runs with a few hundred MB); terrain triangles on screen
-capped (5000 is only an indication and may be exceeded a bit, but never more than 10000 terrain triangles); 4 detail levels (low, med, high, max) tied to the dynamic LOD; 4 view distances (very near,
+mountains; 4096 x 4096 is fine; later changed to 50 m (204.8 km) and then 100 m spacing = 409.6 km square (same data size, bigger map) (AROS 64-bit wants >= 1 GB, runs with a few hundred MB); terrain triangles on screen
+capped (soft targets 2000/3000/4000/5000 for the detail levels, may be exceeded a bit, never more than 10000 terrain triangles); 4 detail levels (low, med, high, max) tied to the dynamic LOD; 4 view distances (very near,
 near, far, very far) tied to the fog; later set to 16/32/64/128 km with MAX detail and VERY FAR as defaults.
 Done in patch 26: `src/terrain.*` (generator, JSMP binary, 8-bit BMP, quadtree LOD with budgeted greedy splitting,
 frustum/range culling, crack-free vertex snapping), F7/F8 and HUD line, `tools/terrain_test.c`.
@@ -57,6 +57,7 @@ Out of scope for this step: buildings, vehicles, enemies, weapons.
 - 27: map 204.8 km at 50 m spacing (old 25 m map files are rejected), ranges 16/32/64/128 km, defaults MAX/VERY FAR, LOD colour independent of the LOD level. Patch files are now named jetsim-step4-patchNN.
 - 28: LOD flicker fix: removed the split hysteresis of patch 27 (it made 6 blocks swap every frame, even when paused) and the budget skip-ahead; flip-flops in flight dropped by 85%.
 - 29: LOD is threshold driven with hysteresis (split above a pixel limit, merge below 70% of it) instead of a tight budget; hard limit 10000 terrain triangles (3000/5000/7600/10000 per detail level). Flip-flops in the flight test: 0.
+- 30: map 409.6 km at 100 m spacing; the triangle cap no longer decides the LOD (it caused blinking when hit): a slow controller scales the pixel threshold to reach soft targets 2000/3000/4000/5000, 10000 stays as an emergency limit. Without any cap the test views reach 6k..58k triangles (mean ~20k at MAX).
 
 ## Tools
 `python3 tools/gen_g91y.py` regenerates the G.91Y OBJ files from `tools/g91y_fbx_parts.json`

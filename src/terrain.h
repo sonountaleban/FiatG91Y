@@ -1,14 +1,15 @@
 /* terrain.h - heightmap terrain: seeded generator, load/save, quadtree LOD drawing.
  *
- * The map is 4096 x 4096 samples, 50 m apart (204.8 km square), 16-bit heights
- * scaled to 0 .. TERRAIN_MAX_H metres. World x,z = (sample - 2048) * 50, so the
+ * The map is 4096 x 4096 samples, 100 m apart (409.6 km square), 16-bit heights
+ * scaled to 0 .. TERRAIN_MAX_H metres. World x,z = (sample - 2048) * 100, so the
  * airfield (runway along Z at x = 0) is in the middle of the map. Outside the map
  * the edge height is continued.
  *
  * Drawing: a quadtree of 4x4-cell blocks (32 triangles each). Every frame the tree
- * is split greedily, largest screen-space error first, while the error is above the
- * pixel threshold of the detail level (a block that was split last frame stays split down to
- * 70% of that threshold, so the choice does not flicker) and the triangle limit is not hit. Blocks
+ * is split greedily, largest screen-space error first, while the error is above a pixel
+ * threshold (a block that was split last frame stays split down to 70% of it, so the choice
+ * does not flicker). The threshold is scaled slowly by a controller that aims at the triangle
+ * target of the detail level; a hard limit only guards against extremes. Blocks
  * outside the view or beyond the view distance are skipped. Neighbouring blocks differ
  * by at most one level and the finer side snaps its edge vertices to the coarser edge,
  * so there are no cracks and no skirts. */
@@ -18,12 +19,12 @@
 #include "vmath.h"
 
 #define TERRAIN_N        4096          /* samples per side */
-#define TERRAIN_CELL     50.0f         /* metres between samples */
+#define TERRAIN_CELL     100.0f        /* metres between samples */
 #define TERRAIN_MAX_H    2500.0f       /* height of the sample value 65535 */
 #define TERRAIN_DEFAULT_SEED 1UL
 
 #define TERRAIN_BLOCK    4             /* cells per block side at every level */
-#define TERRAIN_LEVELS   11            /* level 0 = 50 m cells ... level 10 = the whole map */
+#define TERRAIN_LEVELS   11            /* level 0 = 100 m cells ... level 10 = the whole map */
 #define TERRAIN_NODE_TRIS (TERRAIN_BLOCK * TERRAIN_BLOCK * 2)
 #define TERRAIN_MAX_TRIS 10000         /* hard limit: never more terrain triangles than this */
 #define TERRAIN_SEEN     8192          /* hash table size for the split memory */
@@ -49,6 +50,7 @@ typedef struct Terrain {
     /* quality settings */
     int             detail;            /* 0..3 */
     int             range;             /* 0..3 */
+    float           lod_scale;         /* multiplies the pixel limit; a slow controller keeps the triangle count near the target */
     /* per frame selection and the triangles to draw */
     struct TerrainNode *pool;
     int             npool, nleaf, nheap, *heap;
@@ -77,8 +79,8 @@ void  terrain_set_detail(Terrain *t, int d);
 void  terrain_set_range(Terrain *t, int r);
 const char *terrain_detail_name(int d);
 const char *terrain_range_name(int r);
-int   terrain_detail_tris(int d);              /* typical (target) triangle count of the detail level */
-int   terrain_detail_limit(int d);             /* most triangles this level may use (<= TERRAIN_MAX_TRIS) */
+int   terrain_detail_tris(int d);              /* soft target: the LOD aims for roughly this many triangles */
+int   terrain_detail_limit(int d);             /* emergency limit (<= TERRAIN_MAX_TRIS), normally not reached */
 float terrain_range_dist(int r);               /* metres */
 
 /* Choose the blocks and build their triangles (no OpenGL). Returns the triangle count. */

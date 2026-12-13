@@ -24,8 +24,8 @@ typedef struct TerrainNode {
 static const Terrain *g_cur = NULL;
 
 static const char *DETAIL_NAME[TERRAIN_DETAILS] = { "LOW", "MED", "HIGH", "MAX" };
-static const int   DETAIL_TRIS[TERRAIN_DETAILS] = { 1500, 2500, 3800, 5000 };      /* typical */
-static const int   DETAIL_LIMIT[TERRAIN_DETAILS] = { 3000, 5000, 7600, TERRAIN_MAX_TRIS };
+static const int   DETAIL_TRIS[TERRAIN_DETAILS] = { 2000, 3000, 4000, 5000 };      /* soft targets */
+static const int   DETAIL_LIMIT[TERRAIN_DETAILS] = { 4000, 6000, 8000, TERRAIN_MAX_TRIS };
 #ifndef PXS
 #define PXS 34.0f, 25.0f, 17.0f, 12.0f   /* pixel error limits LOW..MAX, tuned for typical counts near DETAIL_TRIS */
 #endif
@@ -234,6 +234,7 @@ void terrain_free(Terrain *t)
 static int terrain_init_common(Terrain *t, unsigned long seed)
 {
     memset(t, 0, sizeof(*t));
+    t->lod_scale = 1.0f;
     t->detail = TERRAIN_DETAILS - 1;   /* MAX */
     t->range = TERRAIN_RANGES - 1;     /* VERY FAR */
     t->seed = seed;
@@ -416,7 +417,7 @@ float terrain_height(float x, float z)
 /* ------------------------------------------------------------------ */
 /* quality                                                             */
 
-void terrain_set_detail(Terrain *t, int d) { t->detail = (int)m_clampf((float)d, 0.0f, (float)(TERRAIN_DETAILS - 1)); }
+void terrain_set_detail(Terrain *t, int d) { t->detail = (int)m_clampf((float)d, 0.0f, (float)(TERRAIN_DETAILS - 1)); t->lod_scale = 1.0f; }
 void terrain_set_range(Terrain *t, int r)  { t->range = (int)m_clampf((float)r, 0.0f, (float)(TERRAIN_RANGES - 1)); }
 const char *terrain_detail_name(int d) { return DETAIL_NAME[(int)m_clampf((float)d, 0.0f, 3.0f)]; }
 const char *terrain_range_name(int r)  { return RANGE_NAME[(int)m_clampf((float)r, 0.0f, 3.0f)]; }
@@ -708,7 +709,7 @@ int terrain_select(Terrain *t, const TerrainView *v)
 {
     TerrainNode *r;
     int budget = DETAIL_LIMIT[t->detail], tris, id, todo[MAXTODO], n, k, q, cost, ok, stack[TERRAIN_POOL], sp;
-    float thr = DETAIL_PX[t->detail];
+    float thr = DETAIL_PX[t->detail] * t->lod_scale;
 
     { unsigned long *tmp = t->seen_prev; t->seen_prev = t->seen; t->seen = tmp; }
     memset(t->seen, 0, sizeof(unsigned long) * TERRAIN_SEEN);
@@ -760,6 +761,15 @@ int terrain_select(Terrain *t, const TerrainView *v)
         } else {
             for (q = 0; q < 4; q++) stack[sp++] = nd->first + q;
         }
+    }
+    /* slow controller: keep the triangle count near the target without chasing it every frame
+     * (inside the dead band the threshold stays put, so a steady view gives the same blocks) */
+    {
+        float ratio = (float)t->ntri / (float)DETAIL_TRIS[t->detail];
+        if (ratio > 2.0f)       t->lod_scale *= 1.15f;
+        else if (ratio > 1.25f) t->lod_scale *= 1.02f;
+        else if (ratio < 0.8f)  t->lod_scale *= 0.99f;
+        t->lod_scale = m_clampf(t->lod_scale, 0.15f, 40.0f);
     }
     return t->ntri;
 }
