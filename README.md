@@ -1,4 +1,4 @@
-# JetSim - step 3a: OBJ models, afterburner, air model
+# JetSim - step 4: heightmap terrain with quadtree LOD (on top of 3a: OBJ models, air model)
 
 ANSI C (C89), SDL2 + OpenGL 2.1 fixed function, no other dependencies.
 
@@ -14,7 +14,7 @@ See `docs/PROJECT_BRIEF.md` for the project goals, constraints, steps and decisi
 
 ## Command line
 ```
-jetsim [-r WxH | --width N --height N] [-f] [--fps N] [--novsync] [--data DIR] [--help]
+jetsim [-r WxH | --width N --height N] [-f] [--fps N] [--novsync] [--data DIR] [--seed N] [--map FILE] [--save-map FILE] [--save-bmp FILE] [--map-only] [--help]
 ```
 Default is a 640x480 window at a 60 fps cap. `--fullscreen` switches the video mode to the requested size (so a low
 resolution really is rendered at that size, which matters with software rendering). `--fps 0` removes the frame cap.
@@ -22,6 +22,19 @@ The frame cap is independent of vsync because some drivers (AROS) ignore the vsy
 `--data DIR` points at the data folder (models, later maps). By default it is looked up as `data/`, `../data/`,
 `../../data/` (IDE working directories like bin/Debug) and next to the executable.
 Software rendering is fill-rate bound: use a smaller resolution first (e.g. `-r 320x240`).
+
+## Terrain (step 4)
+The map is 4096 x 4096 samples, 25 m apart (102.4 km square), 16-bit heights 0..2500 m, the airfield in the middle.
+Without `--map` it is generated from `--seed N` (default 1; same seed = same map; takes a few seconds on a PC, so
+save it). `--save-map F` writes a 32 MB binary file (32-byte header "JSMP", then little-endian 16-bit rows, z
+increasing), `--map F` loads it, `--save-bmp F` writes an 8-bit greyscale BMP (top = north). `--map-only` saves and exits
+without opening a window. Roughly: flat desert and hills, a few mountain ranges.
+Drawing is a quadtree of 4x4-cell blocks (32 triangles each) chosen every frame by screen-space error under a triangle
+budget; blocks outside the view or past the view distance are skipped; neighbours differ by one level and edge vertices
+are snapped, so there are no cracks. **F7** cycles detail LOW/MED/HIGH/MAX (budget 1500/2500/3800/5000 terrain
+triangles, never more) and **F8** the range VERY NEAR/NEAR/FAR/VERY FAR (8/16/32/64 km, this is also the fog end;
+fog starts at 12% of it). Defaults: HIGH and NEAR. `world_ground_height()` reads the full-resolution map.
+`tools/terrain_test.c` is a headless test (budget, cracks, files); build line is in its header.
 
 ## Flying
 You start on the runway (heading north, 960 m from the middle, parked). Full throttle (W), rotate at ~270 km/h
@@ -47,6 +60,7 @@ hitting terrain crashes the aircraft; R restarts.
 | Space | pause |
 | F1 | GL capability report |
 | F2 / F3 / F4 / F5 / F6 | wireframe / fog / lighting / vsync / auto time of day |
+| F7 / F8 | terrain detail / terrain range (and fog distance) |
 | [ and ] | change the hour |
 
 Joystick (optional): axis 0 roll, axis 1 pitch; buttons 0 brake, 1 gear, 2 camera, 3 afterburner (jumps between 100 % and full). Mapping constants are at the
@@ -67,7 +81,7 @@ so the aircraft is noticeably less powerful than on a standard day. Change it wi
 
 ## Layout
 `plat.*` SDL window/input/time (the only file a port should need to touch), `glh.h` GL includes, `vmath.*` math,
-`mesh.*` flat-shaded triangle meshes, `assets.*` data-file lookup, `objload.*` Wavefront OBJ/MTL loader, `models.*` G.91Y, runway and chunked terrain, `world.*` what physics asks the
+`mesh.*` flat-shaded triangle meshes, `assets.*` data-file lookup, `objload.*` Wavefront OBJ/MTL loader, `models.*` runway, `terrain.*` heightmap, generator, file I/O and quadtree LOD drawing, `world.*` what physics asks the
 world (ground height, solid objects), `flight.*` flight model + ground handling + crash tests,
 `aircraft_defs.c` aircraft data, `camera.*` chase/cockpit cameras, `font.*` bitmap text, `main.c` loop, sky, HUD.
 Conventions: +Y up, nose points to -Z, metres, body axes x right / y up / z back.
@@ -96,7 +110,7 @@ The HUD shows fuel, flow and minutes left (amber under 25 %, red under 10 %). R 
 influence on the centre of gravity yet.
 
 ## Models (Wavefront OBJ, editable in Blender)
-Everything except terrain lives in `data/` as OBJ + MTL files: `data/aircraft/g91y.obj` (airframe, 1648 triangles),
+Everything except the terrain (generated or loaded from a map file) and the runway lives in `data/` as OBJ + MTL files: `data/aircraft/g91y.obj` (airframe, 1648 triangles),
 `g91y_gear.obj` (324 triangles, drawn only with the gear down) and `g91y.mtl` (flat colours from `Kd`). The airframe (proportions taken from a detailed reference model: egg-shaped fuselage, 41 deg swept wing, high tailplane, raked fin) has the single round nose-chin air intake, twin nozzles and four underwing pylons; stores come later. Gear contact points: nose (0,-1.55,-2.72), mains (+-1.38,-1.55,0.72). The loader fan-triangulates
 polygons, accepts `v`, `v/vt`, `v//vn`, `v/vt/vn` and negative indices, keeps UVs for later texturing and recomputes
 face normals (flat shading), so faces must be counter-clockwise seen from outside.

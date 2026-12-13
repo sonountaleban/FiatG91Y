@@ -88,6 +88,8 @@ static int key_from_scancode(int sc)
     case SDL_SCANCODE_F4:           return KEY_F4;
     case SDL_SCANCODE_F5:           return KEY_F5;
     case SDL_SCANCODE_F6:           return KEY_F6;
+    case SDL_SCANCODE_F7:           return KEY_F7;
+    case SDL_SCANCODE_F8:           return KEY_F8;
     case SDL_SCANCODE_LEFTBRACKET:  return KEY_LBRACKET;
     case SDL_SCANCODE_RIGHTBRACKET: return KEY_RBRACKET;
     case SDL_SCANCODE_P:            return KEY_P;

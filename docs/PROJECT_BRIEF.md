@@ -25,17 +25,19 @@ Aircraft, vehicles and buildings must be easy to add as data files (OBJ + MTL).
 | 1-2  | Window, input, flight model, sky, HUD, runway | done |
 | 3a   | OBJ loader, detailed G.91Y model, afterburner, air model | done (patches 12-24) |
 | 3c   | Flight-model rework | partly done |
-| 4    | **Terrain and its optimisations (only this, for now)** | next |
+| 4    | **Terrain and its optimisations (only this, for now)** | first version done (patch 26) |
 | 5+   | Buildings, vehicles, M42, F-86 AI, weapons/stores (Mk 82, Mk 83, LAU-3, LAU-10), DEFA firing, mission logic, collisions, projected shadows | later, in several steps |
 
 ## Step 4 - terrain and optimisation (current focus)
-Starting point: `models.c` builds a procedural terrain (`terrain_height()`) as a fixed 8x8 grid of
-chunks with distance/direction culling (`terrain_draw()`).
-Wanted: a heightmap terrain of about 100 x 100 km with quadtree / level-of-detail rendering and the
-optimisations needed to keep it fast, also with software rendering. Open points to settle with the
-user before coding: heightmap source and format (file in `data/`, resolution, vertical scale), draw
-distance and fog, how LOD cracks are handled, what `terrain_height()` must keep promising to
-physics (`world.*`), and the target frame rate/resolution on AROS.
+Requirements from the user: map generated from a seed (never changes between launches), functions to load and
+save it (simple binary) and to save it as a bitmap; max altitude 2500 m, flat land and hills predominant, fewer
+mountains; 4096 x 4096 at 25 m is fine (AROS 64-bit wants >= 1 GB, runs with a few hundred MB); terrain triangles on screen
+capped (not beyond 5000); 4 detail levels (low, med, high, max) tied to the dynamic LOD; 4 view distances (very near,
+near, far, very far) tied to the fog.
+Done in patch 26: `src/terrain.*` (generator, JSMP binary, 8-bit BMP, quadtree LOD with budgeted greedy splitting,
+frustum/range culling, crack-free vertex snapping), F7/F8 and HUD line, `tools/terrain_test.c`.
+Not yet done / ideas: geomorphing against popping, terrain colours per area (desert vs rock sets), wadis/roads, runway
+and airfield flattening as map data, 16-bit-depth far plane precision on AROS, vertex-array caching, BMP import.
 Out of scope for this step: buildings, vehicles, enemies, weapons.
 
 ## Decisions log
@@ -50,6 +52,10 @@ Out of scope for this step: buildings, vehicles, enemies, weapons.
 - 23: clean nose-to-fuselage join (shared 18-point seam), designed camo patches, hull meets canopy glass, closed pylons.
 - 24: canopy: thin bow frame, glass edges on the hull, rear gap closed. Airframe 1648 triangles.
 
+- 25: this brief.
+- 26: step 4 terrain: seeded 4096x4096 heightmap, save/load/BMP, quadtree LOD (cap 5000 tris), F7/F8.
+
 ## Tools
 `python3 tools/gen_g91y.py` regenerates the G.91Y OBJ files from `tools/g91y_fbx_parts.json`
 (overwrites hand edits to those files).
+`tools/terrain_test.c` checks the terrain headless (triangle cap per detail/range, cracks, file round trip).

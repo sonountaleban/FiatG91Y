@@ -634,7 +634,7 @@
 
 1796167329 /home/peppe/Documents/Programmi_C/FiatG91Y/src/font.h
 
-1796591977 source:/home/peppe/Documents/Programmi_C/FiatG91Y/src/main.c
+1797176913 source:/home/peppe/Documents/Programmi_C/FiatG91Y/src/main.c
 	<stdio.h>
 	<string.h>
 	<stdlib.h>
@@ -646,22 +646,23 @@
 	"assets.h"
 	"objload.h"
 	"models.h"
+	"terrain.h"
 	"flight.h"
 	"camera.h"
 
-1796561851 /home/peppe/Documents/Programmi_C/FiatG91Y/src/plat.h
+1797176913 /home/peppe/Documents/Programmi_C/FiatG91Y/src/plat.h
 
 1796419168 /home/peppe/Documents/Programmi_C/FiatG91Y/src/objload.h
 	"mesh.h"
 
-1796420909 /home/peppe/Documents/Programmi_C/FiatG91Y/src/models.h
+1797176913 /home/peppe/Documents/Programmi_C/FiatG91Y/src/models.h
 	"mesh.h"
 
 1796419168 source:/home/peppe/Documents/Programmi_C/FiatG91Y/src/mesh.c
 	"glh.h"
 	"mesh.h"
 
-1796420909 source:/home/peppe/Documents/Programmi_C/FiatG91Y/src/models.c
+1797176913 source:/home/peppe/Documents/Programmi_C/FiatG91Y/src/models.c
 	"models.h"
 
 1796419168 source:/home/peppe/Documents/Programmi_C/FiatG91Y/src/objload.c
@@ -671,7 +672,7 @@
 	"assets.h"
 	"objload.h"
 
-1796561851 source:/home/peppe/Documents/Programmi_C/FiatG91Y/src/plat.c
+1797176913 source:/home/peppe/Documents/Programmi_C/FiatG91Y/src/plat.c
 	"glh.h"
 	"plat.h"
 
@@ -679,7 +680,17 @@
 	<math.h>
 	"vmath.h"
 
-1796170978 source:/home/peppe/Documents/Programmi_C/FiatG91Y/src/world.c
+1797176913 source:/home/peppe/Documents/Programmi_C/FiatG91Y/src/world.c
 	"world.h"
-	"models.h"
+	"terrain.h"
+
+1797176913 /home/peppe/Documents/Programmi_C/FiatG91Y/src/terrain.h
+	"vmath.h"
+
+1797176913 source:/home/peppe/Documents/Programmi_C/FiatG91Y/src/terrain.c
+	<stdio.h>
+	<stdlib.h>
+	<string.h>
+	"terrain.h"
+	"glh.h"
 

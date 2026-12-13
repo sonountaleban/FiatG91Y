@@ -24,6 +24,8 @@ typedef enum KeyId {
     KEY_F4,
     KEY_F5,
     KEY_F6,
+    KEY_F7,
+    KEY_F8,
     KEY_LBRACKET,
     KEY_RBRACKET,
     KEY_P, KEY_F,

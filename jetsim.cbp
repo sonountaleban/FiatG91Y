@@ -106,6 +106,8 @@
 			<Option compilerVar="CC" />
 		</Unit>
 		<Unit filename="src/models.h" />
+		<Unit filename="src/terrain.c"><Option compilerVar="CC" /></Unit>
+		<Unit filename="src/terrain.h" />
 		<Unit filename="src/objload.c">
 			<Option compilerVar="CC" />
 		</Unit>

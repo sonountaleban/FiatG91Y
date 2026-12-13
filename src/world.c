@@ -1,5 +1,5 @@
 #include "world.h"
-#include "models.h"
+#include "terrain.h"
 
 float world_ground_height(float x, float z)
 {

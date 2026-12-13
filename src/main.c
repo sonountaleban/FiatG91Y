@@ -12,14 +12,14 @@
 #include "assets.h"
 #include "objload.h"
 #include "models.h"
+#include "terrain.h"
 #include "flight.h"
 #include "camera.h"
 
 #define SIM_DT_MS  (1000.0 / 60.0)
 #define MAX_LINES  16
 #define LINE_LEN   96
-#define FOG_START  1200.0f
-#define FOG_END    8000.0f
+#define FOG_START_FRAC 0.12f      /* fog starts at this fraction of the terrain view distance */
 
 #ifdef _DEBUG
 #define TITLE "JetSim - step 2 [DEBUG]"
@@ -579,6 +579,11 @@ static void draw_hud(const App *app, const Scene *sc, const Report *rep,
     SDL_snprintf(buf, sizeof(buf), "FPS %.1f  FRAME %.2f MS  TRIS %d  TIME %02d:%02d",
                  app->fps, app->frame_ms, tris, hh, mm);
     font_text(6.0f, 6.0f, bg, 1.0f, 1.0f, 1.0f, buf);
+    SDL_snprintf(buf, sizeof(buf), "TERRAIN DETAIL %s  RANGE %s %d KM  %d/%d TRIS",
+                 terrain_detail_name(sc->terrain.detail), terrain_range_name(sc->terrain.range),
+                 (int)(terrain_range_dist(sc->terrain.range) / 1000.0f + 0.5f),
+                 sc->terrain.ntri, terrain_detail_tris(sc->terrain.detail));
+    font_text(6.0f, 6.0f + lbg, sm, 0.8f, 1.0f, 0.8f, buf);
 #ifdef _DEBUG
     font_text((float)w - 5.0f * 6.0f * sm - 8.0f, 6.0f + lbg, sm, 1.0f, 0.4f, 0.4f, "DEBUG");
 #endif
@@ -586,7 +591,7 @@ static void draw_hud(const App *app, const Scene *sc, const Report *rep,
     /* bottom block: two help lines, then two flight-data lines */
     y = (float)h - lsm - 2.0f;                          /* second help line */
     font_text(6.0f, y, sm, 0.9f, 0.9f, 0.9f,
-              "SPACE PAUSE  F1 REPORT  F2 WIRE  F3 FOG  F4 LIGHT  F5 VSYNC  F6 TIME  [ ] HOUR");
+              "SPACE PAUSE  F1 REPORT  F2 WIRE  F3 FOG  F4 LIGHT  F5 VSYNC  F6 TIME  F7 DETAIL  F8 RANGE  [ ] HOUR");
     y -= lsm;
     font_text(6.0f, y, sm, 0.9f, 0.9f, 0.9f,
               "ARROWS PITCH/ROLL  A/D RUDDER  W/S THR (W AGAIN >100%=AB)  B BRAKE  G GEAR  C CAMERA  R RESTART");
@@ -666,8 +671,9 @@ static void draw_hud(const App *app, const Scene *sc, const Report *rep,
 static void render(const App *app, const Sky *sky, Scene *sc, const Report *rep, int w, int h)
 {
     double top, right;
-    float rot[16], view[16], mdl[16], fogc[4];
+    float rot[16], view[16], mdl[16], fogc[4], vdist;
     int tris;
+    TerrainView tv;
 
     glViewport(0, 0, w, h);
     glClearColor(sky->horizon[0] * 0.92f, sky->horizon[1] * 0.92f, sky->horizon[2] * 0.92f, 1.0f);
@@ -677,7 +683,8 @@ static void render(const App *app, const Sky *sky, Scene *sc, const Report *rep,
     glLoadIdentity();
     top = 2.0 * m_tan(30.0f * PI_F / 180.0f);          /* near plane 2 m, 60 deg vertical FOV */
     right = top * (double)w / (double)(h > 0 ? h : 1);
-    glFrustum(-right, right, -top, top, 2.0, 9000.0);
+    vdist = terrain_range_dist(sc->terrain.range);
+    glFrustum(-right, right, -top, top, 2.0, (double)vdist + 2000.0);
     glMatrixMode(GL_MODELVIEW);
 
     camera_rotation_matrix(&sc->cam, rot);
@@ -704,8 +711,8 @@ static void render(const App *app, const Sky *sky, Scene *sc, const Report *rep,
         fogc[2] = sky->horizon[2] * 0.92f; fogc[3] = 1.0f;
         glEnable(GL_FOG);
         glFogi(GL_FOG_MODE, GL_LINEAR);
-        glFogf(GL_FOG_START, FOG_START);
-        glFogf(GL_FOG_END, FOG_END);
+        glFogf(GL_FOG_START, vdist * FOG_START_FRAC);
+        glFogf(GL_FOG_END, vdist);
         glFogfv(GL_FOG_COLOR, fogc);
     } else {
         glDisable(GL_FOG);
@@ -723,7 +730,11 @@ static void render(const App *app, const Sky *sky, Scene *sc, const Report *rep,
         glDisable(GL_LIGHTING);
     }
 
-    tris = terrain_draw(&sc->terrain, sc->cam.pos, sc->cam.fwd, FOG_END);
+    tv.eye = sc->cam.pos; tv.fwd = sc->cam.fwd; tv.up = sc->cam.up; tv.right = sc->cam.right;
+    tv.tan_v = m_tan(30.0f * PI_F / 180.0f);
+    tv.aspect = (float)w / (float)(h > 0 ? h : 1);
+    tv.vp_h = h;
+    tris = terrain_draw(&sc->terrain, &tv);
 
     glEnable(GL_POLYGON_OFFSET_FILL);
     glPolygonOffset(-2.0f, -2.0f);
@@ -807,6 +818,9 @@ typedef struct Options {
     int fps_cap;          /* 0 = unlimited */
     int vsync;
     const char *data_dir; /* NULL = search the default places */
+    unsigned long seed;   /* terrain seed */
+    const char *map_in, *map_save, *bmp_save;
+    int map_only;         /* make / save the map, then exit without a window */
 } Options;
 
 static void print_usage(const char *prog)
@@ -822,7 +836,12 @@ static void print_usage(const char *prog)
            "      --fps N        frame rate cap, 0 = unlimited (default 60)\n"
            "      --novsync      do not ask the driver for vsync\n"
            "      --data DIR     data folder (models, maps); default: data/, ../data/, next to the exe\n"
-           "  -?, --help         show this help\n");
+           "      --seed N       terrain seed (default %lu); same seed = same map\n"
+           "      --map FILE     load the terrain from a map file instead of generating it\n"
+           "      --save-map F   write the terrain to a map file (4096x4096 16-bit, ~32 MB)\n"
+           "      --save-bmp F   write the terrain as an 8-bit greyscale bitmap\n"
+           "      --map-only     with the two options above: save and exit, no window\n"
+           "  -?, --help         show this help\n", TERRAIN_DEFAULT_SEED);
 }
 
 /* returns 1 = run, 0 = exit normally (help), -1 = exit with an error */
@@ -852,6 +871,16 @@ static int parse_args(int argc, char *argv[], Options *o)
             o->height = atoi(argv[++i]);
         } else if (!strcmp(argv[i], "--data") && i + 1 < argc) {
             o->data_dir = argv[++i];
+        } else if (!strcmp(argv[i], "--seed") && i + 1 < argc) {
+            o->seed = (unsigned long)strtoul(argv[++i], NULL, 10);
+        } else if (!strcmp(argv[i], "--map") && i + 1 < argc) {
+            o->map_in = argv[++i];
+        } else if (!strcmp(argv[i], "--save-map") && i + 1 < argc) {
+            o->map_save = argv[++i];
+        } else if (!strcmp(argv[i], "--save-bmp") && i + 1 < argc) {
+            o->bmp_save = argv[++i];
+        } else if (!strcmp(argv[i], "--map-only")) {
+            o->map_only = 1;
         } else if (!strcmp(argv[i], "--fps") && i + 1 < argc) {
             o->fps_cap = atoi(argv[++i]);
         } else {
@@ -905,6 +934,9 @@ int main(int argc, char *argv[])
     opt.fps_cap = 60;
     opt.vsync = 1;
     opt.data_dir = NULL;
+    opt.seed = TERRAIN_DEFAULT_SEED;
+    opt.map_in = opt.map_save = opt.bmp_save = NULL;
+    opt.map_only = 0;
     r = parse_args(argc, argv, &opt);
     if (r <= 0)
         return r < 0 ? 1 : 0;
@@ -918,8 +950,37 @@ int main(int argc, char *argv[])
     app.light_on = 1;
     app.show_report = 0;
 
-    if (!plat_init(TITLE, opt.width, opt.height, opt.fullscreen))
+    if (opt.map_in) {
+        printf("Loading map %s ...\n", opt.map_in);
+        if (!terrain_load(&sc->terrain, opt.map_in)) {
+            printf("Cannot load map '%s' (missing, damaged or not a 4096x4096 JSMP v1 file)\n", opt.map_in);
+            return 1;
+        }
+    } else {
+        printf("Generating the terrain, seed %lu (a few seconds; --save-map keeps it) ...\n", opt.seed);
+        if (!terrain_generate(&sc->terrain, opt.seed)) {
+            printf("Out of memory for the terrain\n");
+            return 1;
+        }
+    }
+    if (opt.map_save) {
+        if (terrain_save(&sc->terrain, opt.map_save)) printf("Saved map %s\n", opt.map_save);
+        else { printf("Cannot write %s\n", opt.map_save); terrain_free(&sc->terrain); return 1; }
+    }
+    if (opt.bmp_save) {
+        if (terrain_save_bmp(&sc->terrain, opt.bmp_save)) printf("Saved bitmap %s\n", opt.bmp_save);
+        else { printf("Cannot write %s\n", opt.bmp_save); terrain_free(&sc->terrain); return 1; }
+    }
+    if (opt.map_only) {
+        terrain_free(&sc->terrain);
+        return 0;
+    }
+    terrain_make_current(&sc->terrain);
+
+    if (!plat_init(TITLE, opt.width, opt.height, opt.fullscreen)) {
+        terrain_free(&sc->terrain);
         return 1;
+    }
     DBG(("Debug build (_DEBUG defined)"));
     DBG(("options: %dx%d fullscreen %d fps cap %d vsync %d", opt.width, opt.height,
          opt.fullscreen, opt.fps_cap, opt.vsync));
@@ -938,11 +999,10 @@ int main(int argc, char *argv[])
     }
     mesh_init(&sc->runway);
     model_build_runway(&sc->runway);
-    terrain_build(&sc->terrain);
     reset_flight(sc);
     query_caps(&rep, app.vsync);
     gl_check("init");
-    DBG(("terrain %d tris, aircraft %d tris", sc->terrain.total_tris, sc->ac_mesh.ntri));
+    DBG(("terrain seed %lu, aircraft %d tris", sc->terrain.seed, sc->ac_mesh.ntri));
 
     last = plat_ticks();
     while (!in.quit) {
@@ -958,6 +1018,8 @@ int main(int argc, char *argv[])
         if (in.pressed[KEY_F1])    app.show_report = !app.show_report;
         if (in.pressed[KEY_F2])    app.wire = !app.wire;
         if (in.pressed[KEY_F3])    app.fog_on = !app.fog_on;
+        if (in.pressed[KEY_F7])    terrain_set_detail(&sc->terrain, (sc->terrain.detail + 1) % TERRAIN_DETAILS);
+        if (in.pressed[KEY_F8])    terrain_set_range(&sc->terrain, (sc->terrain.range + 1) % TERRAIN_RANGES);
         if (in.pressed[KEY_F4])    app.light_on = !app.light_on;
         if (in.pressed[KEY_F5])    app.vsync = plat_set_vsync(!app.vsync);
         if (in.pressed[KEY_F6])    app.tod_auto = !app.tod_auto;
