@@ -52,12 +52,15 @@ static float lattice(long x, long y, unsigned long seed)
     return (float)(hash2(x, y, seed) & 0xFFFFUL) * (1.0f / 65535.0f);
 }
 
-/* smooth value noise, 0..1; x, y must be >= 0 */
+/* smooth value noise, 0..1, any sign of x, y */
 static float vnoise(float x, float y, unsigned long seed)
 {
     long xi = (long)x, yi = (long)y;
-    float fx = x - (float)xi, fy = y - (float)yi;
-    float a, b, c, d;
+    float fx, fy, a, b, c, d;
+    if ((float)xi > x) xi--;                    /* floor, also for negative coordinates */
+    if ((float)yi > y) yi--;
+    fx = x - (float)xi;
+    fy = y - (float)yi;
     fx = fx * fx * (3.0f - 2.0f * fx);
     fy = fy * fy * (3.0f - 2.0f * fy);
     a = lattice(xi, yi, seed);
@@ -417,7 +420,14 @@ float terrain_height(float x, float z)
 /* ------------------------------------------------------------------ */
 /* quality                                                             */
 
-void terrain_set_detail(Terrain *t, int d) { t->detail = (int)m_clampf((float)d, 0.0f, (float)(TERRAIN_DETAILS - 1)); t->lod_scale = 1.0f; }
+void terrain_set_detail(Terrain *t, int d)
+{
+    int nd = (int)m_clampf((float)d, 0.0f, (float)(TERRAIN_DETAILS - 1));
+    /* keep the effective pixel limit, so the picture does not jump; the controller then moves it
+     * to the new target gradually */
+    t->lod_scale *= DETAIL_PX[t->detail] / DETAIL_PX[nd];
+    t->detail = nd;
+}
 void terrain_set_range(Terrain *t, int r)  { t->range = (int)m_clampf((float)r, 0.0f, (float)(TERRAIN_RANGES - 1)); }
 const char *terrain_detail_name(int d) { return DETAIL_NAME[(int)m_clampf((float)d, 0.0f, 3.0f)]; }
 const char *terrain_range_name(int r)  { return RANGE_NAME[(int)m_clampf((float)r, 0.0f, 3.0f)]; }
@@ -766,9 +776,9 @@ int terrain_select(Terrain *t, const TerrainView *v)
      * (inside the dead band the threshold stays put, so a steady view gives the same blocks) */
     {
         float ratio = (float)t->ntri / (float)DETAIL_TRIS[t->detail];
-        if (ratio > 2.0f)       t->lod_scale *= 1.15f;
+        if (ratio > 1.6f)       t->lod_scale *= 1.1f;
         else if (ratio > 1.25f) t->lod_scale *= 1.02f;
-        else if (ratio < 0.8f)  t->lod_scale *= 0.99f;
+        else if (ratio < 0.8f)  t->lod_scale *= 0.985f;
         t->lod_scale = m_clampf(t->lod_scale, 0.15f, 40.0f);
     }
     return t->ntri;

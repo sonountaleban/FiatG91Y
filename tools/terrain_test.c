@@ -141,6 +141,27 @@ int main(int argc, char **argv)
         printf("static view: %d leaf changes in 29 frames; flight: %d new leaves of %d (%.2f%%/frame), %d came back within 10 frames; triangles %d..%d\n",
                stat_changes, changed, total, 100.0 * changed / total, flips, tmin, tmax);
     }
+    {   /* switching the detail level: the count must move smoothly and never overshoot the limit */
+        int from, to, f, tmin, tmax, lim_hit = 0;
+        int pairs[4][2] = { {0, 3}, {3, 0}, {1, 2}, {2, 3} };
+        for (i = 0; i < 4; i++) {
+            from = pairs[i][0]; to = pairs[i][1];
+            terrain_set_detail(&t, from);
+            view(&v, v3(-2000.0f, terrain_height(-2000.0f, 3000.0f) + 400.0f, 3000.0f), 0.8f, -0.1f);
+            for (f = 0; f < 300; f++) terrain_select(&t, &v);
+            tmin = tmax = t.ntri;
+            lim_hit = 0;
+            terrain_set_detail(&t, to);
+            for (f = 0; f < 300; f++) {
+                terrain_select(&t, &v);
+                if (t.ntri < tmin) tmin = t.ntri;
+                if (t.ntri > tmax) tmax = t.ntri;
+                if (t.ntri >= terrain_detail_limit(to) - TERRAIN_NODE_TRIS) lim_hit++;
+            }
+            printf("detail %s -> %s: count range during switch %d..%d, settled %d (target %d), limit hit %d frames\n",
+                   terrain_detail_name(from), terrain_detail_name(to), tmin, tmax, t.ntri, terrain_detail_tris(to), lim_hit);
+        }
+    }
     printf("max tris in any view: %d (limit %d); crack count: %d\n", maxt, TERRAIN_MAX_TRIS, bad);
     terrain_free(&t);
     return 0;

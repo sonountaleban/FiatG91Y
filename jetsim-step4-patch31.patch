@@ -1,0 +1,95 @@
+diff --git a/docs/PROJECT_BRIEF.md b/docs/PROJECT_BRIEF.md
+index 01ed6e9..500ee4c 100644
+--- a/docs/PROJECT_BRIEF.md
++++ b/docs/PROJECT_BRIEF.md
+@@ -58,6 +58,7 @@ Out of scope for this step: buildings, vehicles, enemies, weapons.
+ - 28: LOD flicker fix: removed the split hysteresis of patch 27 (it made 6 blocks swap every frame, even when paused) and the budget skip-ahead; flip-flops in flight dropped by 85%.
+ - 29: LOD is threshold driven with hysteresis (split above a pixel limit, merge below 70% of it) instead of a tight budget; hard limit 10000 terrain triangles (3000/5000/7600/10000 per detail level). Flip-flops in the flight test: 0.
+ - 30: map 409.6 km at 100 m spacing; the triangle cap no longer decides the LOD (it caused blinking when hit): a slow controller scales the pixel threshold to reach soft targets 2000/3000/4000/5000, 10000 stays as an emergency limit. Without any cap the test views reach 6k..58k triangles (mean ~20k at MAX).
++- 31: bug fixes. (1) Cut-off mountains with dark walls: the generator's noise was only valid for coordinates > -70 km, so the larger maps had 2500 m cliffs (noise now uses a proper floor; max neighbour step 438 m). Map files saved before this patch contain those cliffs: regenerate and save again. (2) Switching detail level overshot and hit the limit: the pixel limit is now carried over to the new level and the controller moves it gradually.
+ 
+ ## Tools
+ `python3 tools/gen_g91y.py` regenerates the G.91Y OBJ files from `tools/g91y_fbx_parts.json`
+diff --git a/src/terrain.c b/src/terrain.c
+index 43b1ac5..630c727 100644
+--- a/src/terrain.c
++++ b/src/terrain.c
+@@ -52,12 +52,15 @@ static float lattice(long x, long y, unsigned long seed)
+     return (float)(hash2(x, y, seed) & 0xFFFFUL) * (1.0f / 65535.0f);
+ }
+ 
+-/* smooth value noise, 0..1; x, y must be >= 0 */
++/* smooth value noise, 0..1, any sign of x, y */
+ static float vnoise(float x, float y, unsigned long seed)
+ {
+     long xi = (long)x, yi = (long)y;
+-    float fx = x - (float)xi, fy = y - (float)yi;
+-    float a, b, c, d;
++    float fx, fy, a, b, c, d;
++    if ((float)xi > x) xi--;                    /* floor, also for negative coordinates */
++    if ((float)yi > y) yi--;
++    fx = x - (float)xi;
++    fy = y - (float)yi;
+     fx = fx * fx * (3.0f - 2.0f * fx);
+     fy = fy * fy * (3.0f - 2.0f * fy);
+     a = lattice(xi, yi, seed);
+@@ -417,7 +420,14 @@ float terrain_height(float x, float z)
+ /* ------------------------------------------------------------------ */
+ /* quality                                                             */
+ 
+-void terrain_set_detail(Terrain *t, int d) { t->detail = (int)m_clampf((float)d, 0.0f, (float)(TERRAIN_DETAILS - 1)); t->lod_scale = 1.0f; }
++void terrain_set_detail(Terrain *t, int d)
++{
++    int nd = (int)m_clampf((float)d, 0.0f, (float)(TERRAIN_DETAILS - 1));
++    /* keep the effective pixel limit, so the picture does not jump; the controller then moves it
++     * to the new target gradually */
++    t->lod_scale *= DETAIL_PX[t->detail] / DETAIL_PX[nd];
++    t->detail = nd;
++}
+ void terrain_set_range(Terrain *t, int r)  { t->range = (int)m_clampf((float)r, 0.0f, (float)(TERRAIN_RANGES - 1)); }
+ const char *terrain_detail_name(int d) { return DETAIL_NAME[(int)m_clampf((float)d, 0.0f, 3.0f)]; }
+ const char *terrain_range_name(int r)  { return RANGE_NAME[(int)m_clampf((float)r, 0.0f, 3.0f)]; }
+@@ -766,9 +776,9 @@ int terrain_select(Terrain *t, const TerrainView *v)
+      * (inside the dead band the threshold stays put, so a steady view gives the same blocks) */
+     {
+         float ratio = (float)t->ntri / (float)DETAIL_TRIS[t->detail];
+-        if (ratio > 2.0f)       t->lod_scale *= 1.15f;
++        if (ratio > 1.6f)       t->lod_scale *= 1.1f;
+         else if (ratio > 1.25f) t->lod_scale *= 1.02f;
+-        else if (ratio < 0.8f)  t->lod_scale *= 0.99f;
++        else if (ratio < 0.8f)  t->lod_scale *= 0.985f;
+         t->lod_scale = m_clampf(t->lod_scale, 0.15f, 40.0f);
+     }
+     return t->ntri;
+diff --git a/tools/terrain_test.c b/tools/terrain_test.c
+index 28a75fa..28719ba 100644
+--- a/tools/terrain_test.c
++++ b/tools/terrain_test.c
+@@ -141,6 +141,27 @@ int main(int argc, char **argv)
+         printf("static view: %d leaf changes in 29 frames; flight: %d new leaves of %d (%.2f%%/frame), %d came back within 10 frames; triangles %d..%d\n",
+                stat_changes, changed, total, 100.0 * changed / total, flips, tmin, tmax);
+     }
++    {   /* switching the detail level: the count must move smoothly and never overshoot the limit */
++        int from, to, f, tmin, tmax, lim_hit = 0;
++        int pairs[4][2] = { {0, 3}, {3, 0}, {1, 2}, {2, 3} };
++        for (i = 0; i < 4; i++) {
++            from = pairs[i][0]; to = pairs[i][1];
++            terrain_set_detail(&t, from);
++            view(&v, v3(-2000.0f, terrain_height(-2000.0f, 3000.0f) + 400.0f, 3000.0f), 0.8f, -0.1f);
++            for (f = 0; f < 300; f++) terrain_select(&t, &v);
++            tmin = tmax = t.ntri;
++            lim_hit = 0;
++            terrain_set_detail(&t, to);
++            for (f = 0; f < 300; f++) {
++                terrain_select(&t, &v);
++                if (t.ntri < tmin) tmin = t.ntri;
++                if (t.ntri > tmax) tmax = t.ntri;
++                if (t.ntri >= terrain_detail_limit(to) - TERRAIN_NODE_TRIS) lim_hit++;
++            }
++            printf("detail %s -> %s: count range during switch %d..%d, settled %d (target %d), limit hit %d frames\n",
++                   terrain_detail_name(from), terrain_detail_name(to), tmin, tmax, t.ntri, terrain_detail_tris(to), lim_hit);
++        }
++    }
+     printf("max tris in any view: %d (limit %d); crack count: %d\n", maxt, TERRAIN_MAX_TRIS, bad);
+     terrain_free(&t);
+     return 0;
