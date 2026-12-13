@@ -24,7 +24,7 @@ The frame cap is independent of vsync because some drivers (AROS) ignore the vsy
 Software rendering is fill-rate bound: use a smaller resolution first (e.g. `-r 320x240`).
 
 ## Terrain (step 4)
-The map is 4096 x 4096 samples, 25 m apart (102.4 km square), 16-bit heights 0..2500 m, the airfield in the middle.
+The map is 4096 x 4096 samples, 50 m apart (204.8 km square), 16-bit heights 0..2500 m, the airfield in the middle.
 Without `--map` it is generated from `--seed N` (default 1; same seed = same map; takes a few seconds on a PC, so
 save it). `--save-map F` writes a 32 MB binary file (32-byte header "JSMP", then little-endian 16-bit rows, z
 increasing), `--map F` loads it, `--save-bmp F` writes an 8-bit greyscale BMP (top = north). `--map-only` saves and exits
@@ -32,8 +32,10 @@ without opening a window. Roughly: flat desert and hills, a few mountain ranges.
 Drawing is a quadtree of 4x4-cell blocks (32 triangles each) chosen every frame by screen-space error under a triangle
 budget; blocks outside the view or past the view distance are skipped; neighbours differ by one level and edge vertices
 are snapped, so there are no cracks. **F7** cycles detail LOW/MED/HIGH/MAX (budget 1500/2500/3800/5000 terrain
-triangles, never more) and **F8** the range VERY NEAR/NEAR/FAR/VERY FAR (8/16/32/64 km, this is also the fog end;
-fog starts at 12% of it). Defaults: HIGH and NEAR. `world_ground_height()` reads the full-resolution map.
+triangles, never more) and **F8** the range VERY NEAR/NEAR/FAR/VERY FAR (16/32/64/128 km, this is also the fog end;
+fog starts at 12% of it). Defaults: MAX and VERY FAR. Colours depend only on the ground (height, slope, smooth
+noise), never on the LOD level, and blocks that were split last frame are kept split a little longer (hysteresis),
+so LOD changes do not flicker. `world_ground_height()` reads the full-resolution map.
 `tools/terrain_test.c` is a headless test (budget, cracks, files); build line is in its header.
 
 ## Flying

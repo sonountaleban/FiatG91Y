@@ -87,6 +87,28 @@ int main(int argc, char **argv)
                    terrain_detail_name(d), terrain_detail_tris(d), worst, wsum / nn);
         }
     }
+    {   /* stability: fly a curved path at 250 m/s, 60 fps; count leaves that were not drawn last frame */
+        unsigned long prev[TERRAIN_POOL];
+        int np = 0, f, a, b, changed = 0, total = 0, flips = 0, since[TERRAIN_POOL * 2];
+        terrain_set_range(&t, 3); terrain_set_detail(&t, 3);
+        for (f = 0; f < 900; f++) {
+            float ang = 0.004f * (float)f, px = -8000.0f + 250.0f * (float)f / 60.0f * 1.0f, pz = 3000.0f * m_sin(ang);
+            Vec3 eye = v3(px, terrain_height(px, pz) + 150.0f + 100.0f * m_sin(ang * 3.0f), pz);
+            view(&v, eye, 0.4f * m_sin(ang * 2.0f), -0.04f);
+            terrain_select(&t, &v);
+            if (f > 0) {
+                for (a = 0; a < t.nleaf; a++) {
+                    for (b = 0; b < np; b++) if (prev[b] == t.leaf[a]) break;
+                    if (b == np) changed++;
+                }
+                total += t.nleaf;
+            }
+            np = t.nleaf;
+            memcpy(prev, t.leaf, sizeof(unsigned long) * (size_t)np);
+        }
+        (void)since; (void)flips;
+        printf("stability: %d of %d drawn leaves per run were new (%.2f%% per frame)\n", changed, total, 100.0 * changed / total);
+    }
     printf("max tris in any view: %d (limit %d); crack count: %d\n", maxt, TERRAIN_MAX_TRIS, bad);
     terrain_free(&t);
     return 0;

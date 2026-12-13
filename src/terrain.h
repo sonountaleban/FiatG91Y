@@ -1,7 +1,7 @@
 /* terrain.h - heightmap terrain: seeded generator, load/save, quadtree LOD drawing.
  *
- * The map is 4096 x 4096 samples, 25 m apart (102.4 km square), 16-bit heights
- * scaled to 0 .. TERRAIN_MAX_H metres. World x,z = (sample - 2048) * 25, so the
+ * The map is 4096 x 4096 samples, 50 m apart (204.8 km square), 16-bit heights
+ * scaled to 0 .. TERRAIN_MAX_H metres. World x,z = (sample - 2048) * 50, so the
  * airfield (runway along Z at x = 0) is in the middle of the map. Outside the map
  * the edge height is continued.
  *
@@ -17,12 +17,12 @@
 #include "vmath.h"
 
 #define TERRAIN_N        4096          /* samples per side */
-#define TERRAIN_CELL     25.0f         /* metres between samples */
+#define TERRAIN_CELL     50.0f         /* metres between samples */
 #define TERRAIN_MAX_H    2500.0f       /* height of the sample value 65535 */
 #define TERRAIN_DEFAULT_SEED 1UL
 
 #define TERRAIN_BLOCK    4             /* cells per block side at every level */
-#define TERRAIN_LEVELS   11            /* level 0 = 25 m cells ... level 10 = the whole map */
+#define TERRAIN_LEVELS   11            /* level 0 = 50 m cells ... level 10 = the whole map */
 #define TERRAIN_NODE_TRIS (TERRAIN_BLOCK * TERRAIN_BLOCK * 2)
 #define TERRAIN_MAX_TRIS 5000          /* never more terrain triangles than this */
 #define TERRAIN_POOL     2048          /* quadtree nodes per frame */
@@ -51,6 +51,8 @@ typedef struct Terrain {
     struct TerrainNode *pool;
     int             npool, nleaf, nheap, *heap;
     int             ntri;              /* triangles built this frame */
+    unsigned long  *seen, *seen_prev;  /* nodes split this / the previous frame (hash tables) */
+    unsigned long  *leaf;              /* leaves drawn this frame: level<<24 | bz<<12 | bx */
     float          *pos, *nrm;
     unsigned char  *col;
 } Terrain;

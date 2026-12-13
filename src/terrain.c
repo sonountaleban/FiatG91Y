@@ -12,6 +12,10 @@ typedef unsigned short U16;
 
 #define M32 0xFFFFFFFFUL
 #define HALFN (TERRAIN_N / 2)
+#define SEEN_SIZE 4096                  /* power of two, > 2 * splits per frame */
+#ifndef KEEP_BONUS
+#define KEEP_BONUS 1.35f                /* a node split last frame looks this much worse than it is */
+#endif
 
 typedef struct TerrainNode {
     int   first;                 /* index of the first of 4 children, -1 = leaf */
@@ -26,7 +30,7 @@ static const char *DETAIL_NAME[TERRAIN_DETAILS] = { "LOW", "MED", "HIGH", "MAX" 
 static const int   DETAIL_TRIS[TERRAIN_DETAILS] = { 1500, 2500, 3800, TERRAIN_MAX_TRIS };
 static const float DETAIL_PX[TERRAIN_DETAILS]   = { 4.0f, 3.0f, 2.0f, 1.2f };
 static const char *RANGE_NAME[TERRAIN_RANGES] = { "VERY NEAR", "NEAR", "FAR", "VERY FAR" };
-static const float RANGE_DIST[TERRAIN_RANGES] = { 8000.0f, 16000.0f, 32000.0f, 64000.0f };
+static const float RANGE_DIST[TERRAIN_RANGES] = { 16000.0f, 32000.0f, 64000.0f, 128000.0f };
 
 /* ------------------------------------------------------------------ */
 /* noise                                                               */
@@ -211,7 +215,10 @@ static int work_alloc(Terrain *t)
     t->pos = (float *)malloc(sizeof(float) * 9 * (size_t)cap);
     t->nrm = (float *)malloc(sizeof(float) * 9 * (size_t)cap);
     t->col = (U8 *)malloc(12 * (size_t)cap);
-    return t->pool && t->heap && t->pos && t->nrm && t->col;
+    t->seen = (unsigned long *)calloc(SEEN_SIZE, sizeof(unsigned long));
+    t->seen_prev = (unsigned long *)calloc(SEEN_SIZE, sizeof(unsigned long));
+    t->leaf = (unsigned long *)malloc(sizeof(unsigned long) * TERRAIN_POOL);
+    return t->pool && t->heap && t->pos && t->nrm && t->col && t->seen && t->seen_prev && t->leaf;
 }
 
 void terrain_free(Terrain *t)
@@ -219,14 +226,15 @@ void terrain_free(Terrain *t)
     if (g_cur == t) g_cur = NULL;
     pyramid_free(t);
     free(t->h); free(t->pool); free(t->heap); free(t->pos); free(t->nrm); free(t->col);
+    free(t->seen); free(t->seen_prev); free(t->leaf);
     memset(t, 0, sizeof(*t));
 }
 
 static int terrain_init_common(Terrain *t, unsigned long seed)
 {
     memset(t, 0, sizeof(*t));
-    t->detail = 2;                     /* HIGH */
-    t->range = 1;                      /* NEAR */
+    t->detail = TERRAIN_DETAILS - 1;   /* MAX */
+    t->range = TERRAIN_RANGES - 1;     /* VERY FAR */
     t->seed = seed;
     t->scale = TERRAIN_MAX_H / 65535.0f;
     t->h = (U16 *)malloc((size_t)TERRAIN_N * TERRAIN_N * sizeof(U16));
@@ -374,9 +382,8 @@ int terrain_save_bmp(const Terrain *t, const char *path)
 
 void terrain_make_current(const Terrain *t) { g_cur = t; }
 
-float terrain_height(float x, float z)
+static float height_at(const Terrain *t, float x, float z)
 {
-    const Terrain *t = g_cur;
     float u, v, fx, fz, h00, h10, h01, h11;
     long ix, iz;
 
@@ -398,6 +405,11 @@ float terrain_height(float x, float z)
     if (fx + fz <= 1.0f)                              /* diagonal p10-p01 */
         return (h00 + (h10 - h00) * fx + (h01 - h00) * fz) * t->scale;
     return (h11 + (h01 - h11) * (1.0f - fx) + (h10 - h11) * (1.0f - fz)) * t->scale;
+}
+
+float terrain_height(float x, float z)
+{
+    return height_at(g_cur, x, z);
 }
 
 /* ------------------------------------------------------------------ */
@@ -470,6 +482,34 @@ static int node_eval(const Terrain *t, const TerrainView *v, int level, int bx, 
     if (d < 5.0f) d = 5.0f;
     *key = e * ((float)v->vp_h * 0.5f / v->tan_v) / d;
     return 1;
+}
+
+static unsigned long node_id(int level, int bx, int bz)
+{
+    return ((unsigned long)level << 24) | ((unsigned long)bz << 12) | (unsigned long)bx | 0x10000000UL;
+}
+
+static int seen_has(const unsigned long *tab, unsigned long id)
+{
+    unsigned long i = (id * 2654435761UL) & (SEEN_SIZE - 1);
+    while (tab[i]) {
+        if (tab[i] == id) return 1;
+        i = (i + 1) & (SEEN_SIZE - 1);
+    }
+    return 0;
+}
+
+static void seen_add(unsigned long *tab, unsigned long id)
+{
+    unsigned long i = (id * 2654435761UL) & (SEEN_SIZE - 1);
+    while (tab[i] && tab[i] != id) i = (i + 1) & (SEEN_SIZE - 1);
+    tab[i] = id;
+}
+
+/* hysteresis: blocks that were split last frame stay split unless clearly not worth it */
+static float biased_key(const Terrain *t, int level, int bx, int bz, float key)
+{
+    return seen_has(t->seen_prev, node_id(level, bx, bz)) ? key * KEEP_BONUS : key;
 }
 
 static void heap_push(Terrain *t, int id)
@@ -551,12 +591,14 @@ static void do_split(Terrain *t, const TerrainView *v, int id, float thr)
     int q, first = t->npool;
     nd->first = first;
     t->npool += 4;
+    seen_add(t->seen, node_id(nd->level, nd->bx, nd->bz));
     for (q = 0; q < 4; q++) {
         c = &t->pool[first + q];
         c->first = -1; c->level = (short)(nd->level - 1);
         c->bx = (short)(nd->bx * 2 + (q & 1)); c->bz = (short)(nd->bz * 2 + (q >> 1));
         c->mark = 0;
         c->vis = (U8)node_eval(t, v, c->level, c->bx, c->bz, &c->key);
+        c->key = biased_key(t, c->level, c->bx, c->bz, c->key);
         if (c->vis && c->level > 0 && c->key >= thr) heap_push(t, first + q);
     }
 }
@@ -564,10 +606,17 @@ static void do_split(Terrain *t, const TerrainView *v, int id, float thr)
 /* ------------------------------------------------------------------ */
 /* triangles                                                           */
 
-static void tri_colour(U8 *col, Vec3 a, Vec3 b, Vec3 c, Vec3 n, int seedv)
+/* The colour depends only on the ground position (full-resolution height, slope and a smooth
+ * noise), never on the LOD level, so a block that splits or merges keeps its colour. */
+static void tri_colour(const Terrain *t, U8 *col, float cx, float cz)
 {
-    int cc[3], k, val, base, noise;
-    float ha = (a.y + b.y + c.y) * (1.0f / 3.0f);
+    int cc[3], k, val, base;
+    float ha, gx, gz, ny, e = 2.0f * TERRAIN_CELL, noise;
+
+    ha = height_at(t, cx, cz);
+    gx = (height_at(t, cx + e, cz) - height_at(t, cx - e, cz)) / (2.0f * e);
+    gz = (height_at(t, cx, cz + e) - height_at(t, cx, cz - e)) / (2.0f * e);
+    ny = 1.0f / m_sqrt(1.0f + gx * gx + gz * gz);
 
     cc[0] = 198; cc[1] = 168; cc[2] = 118;                   /* sand */
     if (ha > 150.0f) {                                       /* rock at altitude */
@@ -582,15 +631,16 @@ static void tri_colour(U8 *col, Vec3 a, Vec3 b, Vec3 c, Vec3 n, int seedv)
         cc[1] += (166 - cc[1]) * base / 100;
         cc[2] += (150 - cc[2]) * base / 100;
     }
-    if (n.y < 0.88f) {                                       /* darker on slopes */
-        base = (int)(m_clampf((0.88f - n.y) / 0.25f, 0.0f, 1.0f) * 100.0f);
+    if (ny < 0.88f) {                                        /* darker on slopes */
+        base = (int)(m_clampf((0.88f - ny) / 0.25f, 0.0f, 1.0f) * 100.0f);
         cc[0] += (118 - cc[0]) * base / 100;
         cc[1] += (104 - cc[1]) * base / 100;
         cc[2] += (92  - cc[2]) * base / 100;
     }
-    noise = (seedv % 13 - 6) * 2;
+    noise = (vnoise((cx + 200000.0f) * (1.0f / 90.0f), (cz + 200000.0f) * (1.0f / 90.0f), t->seed + 900UL) - 0.5f) * 30.0f
+          + (vnoise((cx + 200000.0f) * (1.0f / 20.0f), (cz + 200000.0f) * (1.0f / 20.0f), t->seed + 901UL) - 0.5f) * 10.0f;
     for (k = 0; k < 3; k++) {
-        val = cc[k] + noise;
+        val = cc[k] + (int)noise;
         if (val < 0) val = 0;
         if (val > 255) val = 255;
         col[k] = (U8)val;
@@ -598,7 +648,7 @@ static void tri_colour(U8 *col, Vec3 a, Vec3 b, Vec3 c, Vec3 n, int seedv)
     col[3] = 255;
 }
 
-static void emit_tri(Terrain *t, Vec3 a, Vec3 b, Vec3 c, int seedv)
+static void emit_tri(Terrain *t, Vec3 a, Vec3 b, Vec3 c)
 {
     int i = t->ntri;
     float *p = t->pos + i * 9, *q = t->nrm + i * 9;
@@ -607,7 +657,7 @@ static void emit_tri(Terrain *t, Vec3 a, Vec3 b, Vec3 c, int seedv)
     p[0] = a.x; p[1] = a.y; p[2] = a.z; p[3] = b.x; p[4] = b.y; p[5] = b.z;
     p[6] = c.x; p[7] = c.y; p[8] = c.z;
     q[0] = q[3] = q[6] = n.x; q[1] = q[4] = q[7] = n.y; q[2] = q[5] = q[8] = n.z;
-    tri_colour(cl, a, b, c, n, seedv);
+    tri_colour(t, cl, (a.x + b.x + c.x) * (1.0f / 3.0f), (a.z + b.z + c.z) * (1.0f / 3.0f));
     memcpy(cl + 4, cl, 4);
     memcpy(cl + 8, cl, 4);
     t->ntri++;
@@ -642,11 +692,11 @@ static void emit_leaf(Terrain *t, const TerrainNode *nd)
             p01 = v3(xa, hv[j + 1][i], zb);     p11 = v3(xb, hv[j + 1][i + 1], zb);
             gx = (int)(x0 / s) + i; gz = (int)(z0 / s) + j;
             if (((gx + gz) & 1) == 0) {
-                emit_tri(t, p00, p01, p11, gx * 73 + gz * 151);
-                emit_tri(t, p00, p11, p10, gx * 73 + gz * 151 + 37);
+                emit_tri(t, p00, p01, p11);
+                emit_tri(t, p00, p11, p10);
             } else {
-                emit_tri(t, p00, p01, p10, gx * 73 + gz * 151);
-                emit_tri(t, p10, p01, p11, gx * 73 + gz * 151 + 37);
+                emit_tri(t, p00, p01, p10);
+                emit_tri(t, p10, p01, p11);
             }
         }
     }
@@ -658,6 +708,8 @@ int terrain_select(Terrain *t, const TerrainView *v)
     int budget = DETAIL_TRIS[t->detail], tris, id, todo[MAXTODO], n, k, q, cost, ok, stack[TERRAIN_POOL], sp;
     float thr = DETAIL_PX[t->detail];
 
+    { unsigned long *tmp = t->seen_prev; t->seen_prev = t->seen; t->seen = tmp; }
+    memset(t->seen, 0, sizeof(unsigned long) * SEEN_SIZE);
     t->ntri = 0;
     t->npool = 1;
     t->nheap = 0;
@@ -665,6 +717,7 @@ int terrain_select(Terrain *t, const TerrainView *v)
     r = &t->pool[0];
     r->first = -1; r->level = TERRAIN_LEVELS - 1; r->bx = r->bz = 0; r->mark = 0;
     r->vis = (U8)node_eval(t, v, r->level, 0, 0, &r->key);
+    r->key = biased_key(t, r->level, 0, 0, r->key);
     if (!r->vis) return 0;
     tris = TERRAIN_NODE_TRIS;
     if (r->key >= thr) heap_push(t, 0);
@@ -698,7 +751,7 @@ int terrain_select(Terrain *t, const TerrainView *v)
         if (nd->first < 0) {
             if (t->ntri + TERRAIN_NODE_TRIS <= TERRAIN_MAX_TRIS + TERRAIN_NODE_TRIS) {
                 emit_leaf(t, nd);
-                t->nleaf++;
+                t->leaf[t->nleaf++] = node_id(nd->level, nd->bx, nd->bz);
             }
         } else {
             for (q = 0; q < 4; q++) stack[sp++] = nd->first + q;
