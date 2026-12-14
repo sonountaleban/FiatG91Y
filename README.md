@@ -1,4 +1,4 @@
-# JetSim - step 4: heightmap terrain with quadtree LOD (on top of 3a: OBJ models, air model)
+# JetSim - end of step 4: heightmap terrain with quadtree LOD (on top of 3a: OBJ models, air model)
 
 ANSI C (C89), SDL2 + OpenGL 2.1 fixed function, no other dependencies.
 
@@ -10,7 +10,7 @@ If your SDL2 headers reject `-std=c89 -pedantic`, change it to `-std=gnu89` in t
 AROS: build the `Debug_AROS` / `Release_AROS` Code::Blocks targets (they define `__AROS__`, which selects the
 `SDL2/` include paths in `glh.h`).
 
-See `docs/PROJECT_BRIEF.md` for the project goals, constraints, steps and decisions.
+See `docs/PROJECT_BRIEF.md` for the project goals, constraints, steps and decisions. Status: steps 1-4 done (flight model, G.91Y model, terrain); step 5 (buildings, vehicles, then enemies, weapons and mission) is next.
 
 ## Command line
 ```
@@ -19,7 +19,7 @@ jetsim [-r WxH | --width N --height N] [-f] [--fps N] [--novsync] [--data DIR] [
 Default is a 640x480 window at a 60 fps cap. `--fullscreen` switches the video mode to the requested size (so a low
 resolution really is rendered at that size, which matters with software rendering). `--fps 0` removes the frame cap.
 The frame cap is independent of vsync because some drivers (AROS) ignore the vsync request.
-`--data DIR` points at the data folder (models, later maps). By default it is looked up as `data/`, `../data/`,
+`--data DIR` points at the data folder (models; maps are separate files, see Terrain). By default it is looked up as `data/`, `../data/`,
 `../../data/` (IDE working directories like bin/Debug) and next to the executable.
 Software rendering is fill-rate bound: use a smaller resolution first (e.g. `-r 320x240`).
 
@@ -37,7 +37,7 @@ the view or past the view distance are skipped; neighbours differ by one level a
 cracks. **F7** cycles detail LOW/MED/HIGH/MAX (soft targets 2000/3000/4000/5000 terrain triangles; steady-state worst case ~25% more) The view range is fixed at 128 km, which is also the fog end (fog starts at 12% of it); the range
 functions (`terrain_set_range()`, 16/32/64/128 km) are kept in `terrain.c` for later. Default detail: MAX. Colours depend only on the ground (height, slope, smooth
 noise), never on the LOD level. A paused or steady view always gives the same blocks. `world_ground_height()` reads the full-resolution map.
-`tools/terrain_test.c` is a headless test (budget, cracks, files); build line is in its header.
+`tools/terrain_test.c` is a headless test (triangle targets and limits, cracks, flicker, files); build line is in its header.
 
 ## Flying
 You start on the runway (heading north, 960 m from the middle, parked). Full throttle (W), rotate at ~270 km/h
@@ -123,9 +123,9 @@ nose towards -Z. A missing required file is a fatal error: the game shows a mess
 
 ## Adding an aircraft
 Export `data/aircraft/xxx.obj` (+ gear OBJ), add an `AircraftDef` in `aircraft_defs.c` (file names, mass, thrust, wing
-area, nozzles, gear and crash points), declare it in `flight.h`. Vehicles and buildings follow in step 4 via `world_point_solid()`.
+area, nozzles, gear and crash points), declare it in `flight.h`. Vehicles and buildings follow in step 5 and later via `world_point_solid()`.
 
-## Planned: external stores (step 4 notes)
+## Planned: external stores (weapons step, later)
 Four pylons (the model has them, empty), 1,814 kg total, 8,700 kg maximum takeoff weight. Intended store types,
 all data-driven (name, OBJ, mass, drag area, count) so more can be added like aircraft: Mk 82 (500 lb) and
 Mk 83 (1,000 lb) bombs, LAU-3 (2.75 in) and LAU-10 (5 in Zuni) rocket launchers, drop tanks. Each store adds its mass
