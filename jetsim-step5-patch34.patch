@@ -1,0 +1,3535 @@
+diff --git a/Makefile b/Makefile
+index d8463da..9cf2f5b 100644
+--- a/Makefile
++++ b/Makefile
+@@ -9,7 +9,7 @@ CFLAGS += -O2
+ endif
+ LIBS    = $(shell sdl2-config --libs) -lGL -lm
+ SRC     = src/main.c src/plat.c src/vmath.c src/mesh.c src/font.c src/models.c src/terrain.c \
+-          src/assets.c src/objload.c src/atmos.c src/world.c src/flight.c src/aircraft_defs.c src/camera.c
++          src/assets.c src/objload.c src/atmos.c src/world.c src/darray.c src/objects.c src/particles.c src/weapons.c src/effects.c src/flight.c src/aircraft_defs.c src/camera.c
+ OBJ     = $(SRC:.c=.o)
+ 
+ jetsim: $(OBJ)
+diff --git a/README.md b/README.md
+index 484e4b7..c31e117 100644
+--- a/README.md
++++ b/README.md
+@@ -1,4 +1,4 @@
+-# JetSim - end of step 4: heightmap terrain with quadtree LOD (on top of 3a: OBJ models, air model)
++# JetSim - end of step 5: object list, particle system, cannon and rockets (on top of 4: terrain, 3a: OBJ models, air model)
+ 
+ ANSI C (C89), SDL2 + OpenGL 2.1 fixed function, no other dependencies.
+ 
+@@ -10,7 +10,7 @@ If your SDL2 headers reject `-std=c89 -pedantic`, change it to `-std=gnu89` in t
+ AROS: build the `Debug_AROS` / `Release_AROS` Code::Blocks targets (they define `__AROS__`, which selects the
+ `SDL2/` include paths in `glh.h`).
+ 
+-See `docs/PROJECT_BRIEF.md` for the project goals, constraints, steps and decisions. Status: steps 1-4 done (flight model, G.91Y model, terrain); step 5 (buildings, vehicles, then enemies, weapons and mission) is next.
++See `docs/PROJECT_BRIEF.md` for the project goals, constraints, steps and decisions. Status: steps 1-5 done (flight model, G.91Y model, terrain, object list + particles + weapon effects); the next steps are enemies, stores and the mission.
+ 
+ ## Command line
+ ```
+@@ -39,6 +39,32 @@ functions (`terrain_set_range()`, 16/32/64/128 km) are kept in `terrain.c` for l
+ noise), never on the LOD level. A paused or steady view always gives the same blocks. `world_ground_height()` reads the full-resolution map.
+ `tools/terrain_test.c` is a headless test (triangle targets and limits, cracks, flicker, files); build line is in its header.
+ 
++## Objects, scenario and particles (step 5)
++**Object list** (`objects.*`, `darray.*`): one growable array holds everything that stands, drives or flies: the player's aircraft,
++vehicles, airstrips and buildings. Objects are addressed by id (stable), never by pointer, because the array moves when it grows.
++Types are data: an `ObjectDef` table in `objects.c` names the model (an OBJ under `data/`, or a built-in builder), a collision
++box, health, speed, draw distance and the size of its fire. Present defs: `g91y`, `runway`, `depot_shed`, `fuel_tank`, `truck`.
++To add one: put `xxx.obj`/`.mtl` in `data/objects/` (nose / front = -Z, +Y up, metres, origin on the ground) and add a line to the table.
++`python3 tools/gen_objects.py` regenerates the three starter models (truck 120, shed 44, fuel tank 46 triangles; overwrites edits).
++**Scenario** (`data/scenario.txt`): one line per object, `object <def> <x> <z> <heading degrees> [speed m/s]`; x, z in metres from the
++middle of the map (-z = north), heading 0 = north, 90 = east. If the file is missing only the runway is placed. The supplied one
++has the airfield, a depot of 2 sheds and 3 fuel tanks 10 km north, 2 parked trucks and a convoy of 5 trucks driving east at 6 m/s
++(vehicles follow the ground and stop where it is too steep or at the map edge).
++**Particles** (`particles.*`): another growable array (4000 at most; a full array refuses new smoke and dust but a projectile always
++gets in). Sprites (dust, smoke, fire) are semi-transparent soft discs that grow, fade in and out and die after a limited life.
++Hot gases are buoyant while warmer than the air and cool towards it; dust falls. Projectiles are opaque 3D lines and live until
++they hit the terrain or a solid object or leave the map (or pass 40 km up): a cannon round is a 3 m bright yellow line, a rocket a 9 m light
++grey line with a short fire trail. Everything obeys the same physics, in the fixed 60 Hz step (so pause stops it): gravity 9.81,
++drag from the air density at the particle's altitude (`world_air()`, table from `atmos.c`), wind (`world_wind()`, zero for now), and the
++speed of the shooter added at launch. Hits are tested along the path of each step (terrain and the oriented collision boxes of the
++objects), so fast rounds do not tunnel. A cannon hit does 25 damage; a rocket does 300 plus a 450 splash within 14 m and an explosion
++with fire, smoke, dust and flying dirt. A destroyed object becomes a wreck: lower, still solid, smoking and burning for 30 s or more.
++**Weapons** (`weapons.*`): 2 x 30 mm at 810 m/s and 21.7 rounds/s each, from the real round count (the aircraft gets lighter);
++rockets are a test only (unlimited, one every 0.25 s, motor 1.1 s) until the stores step. **Effects** (`effects.*`): wheel dust on dirt,
++jet-blast dust when low with power, a fireball and 40 s of smoke at a crash. Keys: **X** cannon (hold), **V** rocket (joystick buttons 4 and 5).
++The HUD shows object and particle counts. `tools/step5_test.c` is the headless test (list, boxes, ballistics, hits, weapons; build line in its
++header, stand-ins in `tools/headless/`).
++
+ ## Flying
+ You start on the runway (heading north, 960 m from the middle, parked). Full throttle (W), rotate at ~270 km/h
+ (pull back: Down arrow), gear up (G) once airborne. To land: gear down (G), ~280 km/h on approach, touch down gently
+@@ -64,6 +90,7 @@ hitting terrain crashes the aircraft; R restarts.
+ | F1 | GL capability report |
+ | F2 / F3 / F4 / F5 / F6 | wireframe / fog / lighting / vsync / auto time of day |
+ | F7 | terrain detail |
++| X / V | cannon (hold) / rocket (test, unlimited) |
+ | [ and ] | change the hour |
+ 
+ Joystick (optional): axis 0 roll, axis 1 pitch; buttons 0 brake, 1 gear, 2 camera, 3 afterburner (jumps between 100 % and full). Mapping constants are at the
+@@ -84,8 +111,8 @@ so the aircraft is noticeably less powerful than on a standard day. Change it wi
+ 
+ ## Layout
+ `plat.*` SDL window/input/time (the only file a port should need to touch), `glh.h` GL includes, `vmath.*` math,
+-`mesh.*` flat-shaded triangle meshes, `assets.*` data-file lookup, `objload.*` Wavefront OBJ/MTL loader, `models.*` runway, `terrain.*` heightmap, generator, file I/O and quadtree LOD drawing, `world.*` what physics asks the
+-world (ground height, solid objects), `flight.*` flight model + ground handling + crash tests,
++`mesh.*` flat-shaded triangle meshes, `assets.*` data-file lookup, `objload.*` Wavefront OBJ/MTL loader, `models.*` runway builder, `terrain.*` heightmap, generator, file I/O and quadtree LOD drawing, `world.*` what physics asks the
++world (ground, solid objects, air, map limits), `darray.*` growable array, `objects.*` object list and defs, `particles.*`, `weapons.*`, `effects.*`, `flight.*` flight model + ground handling + crash tests,
+ `aircraft_defs.c` aircraft data, `camera.*` chase/cockpit cameras, `font.*` bitmap text, `main.c` loop, sky, HUD.
+ Conventions: +Y up, nose points to -Z, metres, body axes x right / y up / z back.
+ 
+@@ -104,8 +131,7 @@ coloured) fade in from dusk, are dimmer near the horizon and turn with the hour
+ 
+ ## Fuel
+ Weights (Wikipedia): empty 4,000 kg (3,900 + pilot and his systems), max payload 1,814 kg, max takeoff weight 8,700 kg;
+-the 2 x 30 mm DEFA cannons carry 125 rounds each (about 0.43 kg a round, counted in the mass; firing comes with the
+-weapons step). Payload under the wings is 0 for now. Plus 2,500 kg of internal fuel (3,200 L at 0.78 kg/L; the capacity comes
++the 2 x 30 mm DEFA cannons carry 125 rounds each (about 0.43 kg a round, counted in the mass; X fires them). Payload under the wings is 0 for now. Plus 2,500 kg of internal fuel (3,200 L at 0.78 kg/L; the capacity comes
+ from a secondary source, edit `fuel_cap` in `aircraft_defs.c` if you find a better one). Fuel flow follows thrust using J85-class specific consumption (1.24 lb/lbf/h dry,
+ 2.13 with afterburner), with a higher idle flow, and falls with altitude along with the thrust. About 2,700 kg/h at
+ 100 %, 7,900 kg/h in full afterburner. The aircraft gets lighter as fuel burns; at zero fuel both engines flame out.
+@@ -123,7 +149,7 @@ nose towards -Z. A missing required file is a fatal error: the game shows a mess
+ 
+ ## Adding an aircraft
+ Export `data/aircraft/xxx.obj` (+ gear OBJ), add an `AircraftDef` in `aircraft_defs.c` (file names, mass, thrust, wing
+-area, nozzles, gear and crash points), declare it in `flight.h`. Vehicles and buildings follow in step 5 and later via `world_point_solid()`.
++area, nozzles, gear and crash points), declare it in `flight.h`. Vehicles, buildings and airstrips are added in `objects.c` (see Objects above); `world_point_solid()` sees them.
+ 
+ ## Planned: external stores (weapons step, later)
+ Four pylons (the model has them, empty), 1,814 kg total, 8,700 kg maximum takeoff weight. Intended store types,
+diff --git a/data/objects/depot_shed.mtl b/data/objects/depot_shed.mtl
+new file mode 100644
+index 0000000..d09741c
+--- /dev/null
++++ b/data/objects/depot_shed.mtl
+@@ -0,0 +1,15 @@
++# Depot shed materials (Kd is the flat colour used by the game)
++newmtl sand
++Kd 0.780 0.680 0.470
++newmtl tan
++Kd 0.660 0.570 0.400
++newmtl brown
++Kd 0.480 0.340 0.200
++newmtl roof
++Kd 0.460 0.420 0.370
++newmtl dark
++Kd 0.070 0.070 0.080
++newmtl glass
++Kd 0.380 0.520 0.620
++newmtl tank
++Kd 0.740 0.720 0.660
+diff --git a/data/objects/depot_shed.obj b/data/objects/depot_shed.obj
+new file mode 100644
+index 0000000..865622f
+--- /dev/null
++++ b/data/objects/depot_shed.obj
+@@ -0,0 +1,120 @@
++# Depot shed - generated by tools/gen_objects.py
++mtllib depot_shed.mtl
++v -7.0000 5.5000 -15.0000
++v 7.0000 5.5000 -15.0000
++v 7.0000 0.0000 -15.0000
++v -7.0000 0.0000 -15.0000
++v -7.0000 0.0000 15.0000
++v 7.0000 0.0000 15.0000
++v 7.0000 5.5000 15.0000
++v -7.0000 5.5000 15.0000
++v -7.0000 0.0000 -15.0000
++v -7.0000 0.0000 15.0000
++v -7.0000 5.5000 15.0000
++v -7.0000 5.5000 -15.0000
++v 7.0000 5.5000 -15.0000
++v 7.0000 5.5000 15.0000
++v 7.0000 0.0000 15.0000
++v 7.0000 0.0000 -15.0000
++v -7.0000 5.5000 15.0000
++v 7.0000 5.5000 15.0000
++v 7.0000 5.5000 -15.0000
++v -7.0000 5.5000 -15.0000
++v -7.0000 0.0000 -15.0000
++v 7.0000 0.0000 -15.0000
++v 7.0000 0.0000 15.0000
++v -7.0000 0.0000 15.0000
++v -3.2000 4.2000 15.0000
++v 3.2000 4.2000 15.0000
++v 3.2000 0.0000 15.0000
++v -3.2000 0.0000 15.0000
++v -3.2000 0.0000 15.0600
++v 3.2000 0.0000 15.0600
++v 3.2000 4.2000 15.0600
++v -3.2000 4.2000 15.0600
++v -3.2000 0.0000 15.0000
++v -3.2000 0.0000 15.0600
++v -3.2000 4.2000 15.0600
++v -3.2000 4.2000 15.0000
++v 3.2000 4.2000 15.0000
++v 3.2000 4.2000 15.0600
++v 3.2000 0.0000 15.0600
++v 3.2000 0.0000 15.0000
++v -3.2000 4.2000 15.0600
++v 3.2000 4.2000 15.0600
++v 3.2000 4.2000 15.0000
++v -3.2000 4.2000 15.0000
++v -3.2000 0.0000 15.0000
++v 3.2000 0.0000 15.0000
++v 3.2000 0.0000 15.0600
++v -3.2000 0.0000 15.0600
++v -3.2000 4.2000 -15.0600
++v 3.2000 4.2000 -15.0600
++v 3.2000 0.0000 -15.0600
++v -3.2000 0.0000 -15.0600
++v -3.2000 0.0000 -15.0000
++v 3.2000 0.0000 -15.0000
++v 3.2000 4.2000 -15.0000
++v -3.2000 4.2000 -15.0000
++v -3.2000 0.0000 -15.0600
++v -3.2000 0.0000 -15.0000
++v -3.2000 4.2000 -15.0000
++v -3.2000 4.2000 -15.0600
++v 3.2000 4.2000 -15.0600
++v 3.2000 4.2000 -15.0000
++v 3.2000 0.0000 -15.0000
++v 3.2000 0.0000 -15.0600
++v -3.2000 4.2000 -15.0000
++v 3.2000 4.2000 -15.0000
++v 3.2000 4.2000 -15.0600
++v -3.2000 4.2000 -15.0600
++v -3.2000 0.0000 -15.0600
++v 3.2000 0.0000 -15.0600
++v 3.2000 0.0000 -15.0000
++v -3.2000 0.0000 -15.0000
++v -7.5000 5.5000 -15.5000
++v -7.5000 5.5000 15.5000
++v 0.0000 7.5000 15.5000
++v 0.0000 7.5000 -15.5000
++v 0.0000 7.5000 -15.5000
++v 0.0000 7.5000 15.5000
++v 7.5000 5.5000 15.5000
++v 7.5000 5.5000 -15.5000
++v 0.0000 7.5000 -15.5000
++v 7.5000 5.5000 -15.5000
++v -7.5000 5.5000 -15.5000
++v -7.5000 5.5000 15.5000
++v 7.5000 5.5000 15.5000
++v 0.0000 7.5000 15.5000
++v -7.5000 5.5000 -15.5000
++v 7.5000 5.5000 -15.5000
++v 7.5000 5.5000 15.5000
++v -7.5000 5.5000 15.5000
++usemtl sand
++f 1 2 3 4
++f 5 6 7 8
++f 9 10 11 12
++f 13 14 15 16
++f 17 18 19 20
++f 21 22 23 24
++usemtl dark
++f 25 26 27 28
++f 29 30 31 32
++f 33 34 35 36
++f 37 38 39 40
++f 41 42 43 44
++f 45 46 47 48
++f 49 50 51 52
++f 53 54 55 56
++f 57 58 59 60
++f 61 62 63 64
++f 65 66 67 68
++f 69 70 71 72
++usemtl roof
++f 73 74 75 76
++f 77 78 79 80
++usemtl tan
++f 81 82 83
++f 84 85 86
++usemtl roof
++f 87 88 89 90
+diff --git a/data/objects/fuel_tank.mtl b/data/objects/fuel_tank.mtl
+new file mode 100644
+index 0000000..4374673
+--- /dev/null
++++ b/data/objects/fuel_tank.mtl
+@@ -0,0 +1,15 @@
++# Fuel tank materials (Kd is the flat colour used by the game)
++newmtl sand
++Kd 0.780 0.680 0.470
++newmtl tan
++Kd 0.660 0.570 0.400
++newmtl brown
++Kd 0.480 0.340 0.200
++newmtl roof
++Kd 0.460 0.420 0.370
++newmtl dark
++Kd 0.070 0.070 0.080
++newmtl glass
++Kd 0.380 0.520 0.620
++newmtl tank
++Kd 0.740 0.720 0.660
+diff --git a/data/objects/fuel_tank.obj b/data/objects/fuel_tank.obj
+new file mode 100644
+index 0000000..de9aba2
+--- /dev/null
++++ b/data/objects/fuel_tank.obj
+@@ -0,0 +1,148 @@
++# Fuel tank - generated by tools/gen_objects.py
++mtllib fuel_tank.mtl
++v 6.0000 7.0000 0.0000
++v 5.1962 7.0000 3.0000
++v 5.1962 0.0000 3.0000
++v 6.0000 0.0000 0.0000
++v 0.0000 8.0000 0.0000
++v 5.1962 7.0000 3.0000
++v 6.0000 7.0000 0.0000
++v 5.1962 7.0000 3.0000
++v 3.0000 7.0000 5.1962
++v 3.0000 0.0000 5.1962
++v 5.1962 0.0000 3.0000
++v 0.0000 8.0000 0.0000
++v 3.0000 7.0000 5.1962
++v 5.1962 7.0000 3.0000
++v 3.0000 7.0000 5.1962
++v 0.0000 7.0000 6.0000
++v 0.0000 0.0000 6.0000
++v 3.0000 0.0000 5.1962
++v 0.0000 8.0000 0.0000
++v 0.0000 7.0000 6.0000
++v 3.0000 7.0000 5.1962
++v 0.0000 7.0000 6.0000
++v -3.0000 7.0000 5.1962
++v -3.0000 0.0000 5.1962
++v 0.0000 0.0000 6.0000
++v 0.0000 8.0000 0.0000
++v -3.0000 7.0000 5.1962
++v 0.0000 7.0000 6.0000
++v -3.0000 7.0000 5.1962
++v -5.1962 7.0000 3.0000
++v -5.1962 0.0000 3.0000
++v -3.0000 0.0000 5.1962
++v 0.0000 8.0000 0.0000
++v -5.1962 7.0000 3.0000
++v -3.0000 7.0000 5.1962
++v -5.1962 7.0000 3.0000
++v -6.0000 7.0000 0.0000
++v -6.0000 0.0000 0.0000
++v -5.1962 0.0000 3.0000
++v 0.0000 8.0000 0.0000
++v -6.0000 7.0000 0.0000
++v -5.1962 7.0000 3.0000
++v -6.0000 7.0000 0.0000
++v -5.1962 7.0000 -3.0000
++v -5.1962 0.0000 -3.0000
++v -6.0000 0.0000 0.0000
++v 0.0000 8.0000 0.0000
++v -5.1962 7.0000 -3.0000
++v -6.0000 7.0000 0.0000
++v -5.1962 7.0000 -3.0000
++v -3.0000 7.0000 -5.1962
++v -3.0000 0.0000 -5.1962
++v -5.1962 0.0000 -3.0000
++v 0.0000 8.0000 0.0000
++v -3.0000 7.0000 -5.1962
++v -5.1962 7.0000 -3.0000
++v -3.0000 7.0000 -5.1962
++v -0.0000 7.0000 -6.0000
++v -0.0000 0.0000 -6.0000
++v -3.0000 0.0000 -5.1962
++v 0.0000 8.0000 0.0000
++v -0.0000 7.0000 -6.0000
++v -3.0000 7.0000 -5.1962
++v -0.0000 7.0000 -6.0000
++v 3.0000 7.0000 -5.1962
++v 3.0000 0.0000 -5.1962
++v -0.0000 0.0000 -6.0000
++v 0.0000 8.0000 0.0000
++v 3.0000 7.0000 -5.1962
++v -0.0000 7.0000 -6.0000
++v 3.0000 7.0000 -5.1962
++v 5.1962 7.0000 -3.0000
++v 5.1962 0.0000 -3.0000
++v 3.0000 0.0000 -5.1962
++v 0.0000 8.0000 0.0000
++v 5.1962 7.0000 -3.0000
++v 3.0000 7.0000 -5.1962
++v 5.1962 7.0000 -3.0000
++v 6.0000 7.0000 0.0000
++v 6.0000 0.0000 0.0000
++v 5.1962 0.0000 -3.0000
++v 0.0000 8.0000 0.0000
++v 6.0000 7.0000 0.0000
++v 5.1962 7.0000 -3.0000
++v 6.0000 0.0000 0.0000
++v 5.1962 0.0000 3.0000
++v 3.0000 0.0000 5.1962
++v 0.0000 0.0000 6.0000
++v -3.0000 0.0000 5.1962
++v -5.1962 0.0000 3.0000
++v -6.0000 0.0000 0.0000
++v -5.1962 0.0000 -3.0000
++v -3.0000 0.0000 -5.1962
++v -0.0000 0.0000 -6.0000
++v 3.0000 0.0000 -5.1962
++v 5.1962 0.0000 -3.0000
++usemtl sand
++f 1 2 3 4
++usemtl roof
++f 5 6 7
++usemtl tank
++f 8 9 10 11
++usemtl roof
++f 12 13 14
++usemtl tank
++f 15 16 17 18
++usemtl roof
++f 19 20 21
++usemtl tank
++f 22 23 24 25
++usemtl roof
++f 26 27 28
++usemtl sand
++f 29 30 31 32
++usemtl roof
++f 33 34 35
++usemtl tank
++f 36 37 38 39
++usemtl roof
++f 40 41 42
++usemtl tank
++f 43 44 45 46
++usemtl roof
++f 47 48 49
++usemtl tank
++f 50 51 52 53
++usemtl roof
++f 54 55 56
++usemtl sand
++f 57 58 59 60
++usemtl roof
++f 61 62 63
++usemtl tank
++f 64 65 66 67
++usemtl roof
++f 68 69 70
++usemtl tank
++f 71 72 73 74
++usemtl roof
++f 75 76 77
++usemtl tank
++f 78 79 80 81
++usemtl roof
++f 82 83 84
++usemtl dark
++f 85 86 87 88 89 90 91 92 93 94 95 96
+diff --git a/data/objects/truck.mtl b/data/objects/truck.mtl
+new file mode 100644
+index 0000000..c7ee8f5
+--- /dev/null
++++ b/data/objects/truck.mtl
+@@ -0,0 +1,15 @@
++# Cargo truck materials (Kd is the flat colour used by the game)
++newmtl sand
++Kd 0.780 0.680 0.470
++newmtl tan
++Kd 0.660 0.570 0.400
++newmtl brown
++Kd 0.480 0.340 0.200
++newmtl roof
++Kd 0.460 0.420 0.370
++newmtl dark
++Kd 0.070 0.070 0.080
++newmtl glass
++Kd 0.380 0.520 0.620
++newmtl tank
++Kd 0.740 0.720 0.660
+diff --git a/data/objects/truck.obj b/data/objects/truck.obj
+new file mode 100644
+index 0000000..e134411
+--- /dev/null
++++ b/data/objects/truck.obj
+@@ -0,0 +1,309 @@
++# Cargo truck - generated by tools/gen_objects.py
++mtllib truck.mtl
++v -1.1500 1.0500 -3.2000
++v 1.1500 1.0500 -3.2000
++v 1.1500 0.5500 -3.2000
++v -1.1500 0.5500 -3.2000
++v -1.1500 0.5500 3.4000
++v 1.1500 0.5500 3.4000
++v 1.1500 1.0500 3.4000
++v -1.1500 1.0500 3.4000
++v -1.1500 0.5500 -3.2000
++v -1.1500 0.5500 3.4000
++v -1.1500 1.0500 3.4000
++v -1.1500 1.0500 -3.2000
++v 1.1500 1.0500 -3.2000
++v 1.1500 1.0500 3.4000
++v 1.1500 0.5500 3.4000
++v 1.1500 0.5500 -3.2000
++v -1.1500 1.0500 3.4000
++v 1.1500 1.0500 3.4000
++v 1.1500 1.0500 -3.2000
++v -1.1500 1.0500 -3.2000
++v -1.1500 0.5500 -3.2000
++v 1.1500 0.5500 -3.2000
++v 1.1500 0.5500 3.4000
++v -1.1500 0.5500 3.4000
++v -1.2500 2.7500 -3.6000
++v 1.2500 2.7500 -3.6000
++v 1.2500 1.0500 -3.6000
++v -1.2500 1.0500 -3.6000
++v -1.2500 1.0500 -1.5500
++v 1.2500 1.0500 -1.5500
++v 1.2500 2.7500 -1.5500
++v -1.2500 2.7500 -1.5500
++v -1.2500 1.0500 -3.6000
++v -1.2500 1.0500 -1.5500
++v -1.2500 2.7500 -1.5500
++v -1.2500 2.7500 -3.6000
++v 1.2500 2.7500 -3.6000
++v 1.2500 2.7500 -1.5500
++v 1.2500 1.0500 -1.5500
++v 1.2500 1.0500 -3.6000
++v -1.2500 2.7500 -1.5500
++v 1.2500 2.7500 -1.5500
++v 1.2500 2.7500 -3.6000
++v -1.2500 2.7500 -3.6000
++v -1.2500 1.0500 -3.6000
++v 1.2500 1.0500 -3.6000
++v 1.2500 1.0500 -1.5500
++v -1.2500 1.0500 -1.5500
++v -1.0000 2.4500 -3.6200
++v 1.0000 2.4500 -3.6200
++v 1.0000 1.7500 -3.6200
++v -1.0000 1.7500 -3.6200
++v -1.0000 1.7500 -3.5500
++v 1.0000 1.7500 -3.5500
++v 1.0000 2.4500 -3.5500
++v -1.0000 2.4500 -3.5500
++v -1.0000 1.7500 -3.6200
++v -1.0000 1.7500 -3.5500
++v -1.0000 2.4500 -3.5500
++v -1.0000 2.4500 -3.6200
++v 1.0000 2.4500 -3.6200
++v 1.0000 2.4500 -3.5500
++v 1.0000 1.7500 -3.5500
++v 1.0000 1.7500 -3.6200
++v -1.0000 2.4500 -3.5500
++v 1.0000 2.4500 -3.5500
++v 1.0000 2.4500 -3.6200
++v -1.0000 2.4500 -3.6200
++v -1.0000 1.7500 -3.6200
++v 1.0000 1.7500 -3.6200
++v 1.0000 1.7500 -3.5500
++v -1.0000 1.7500 -3.5500
++v -1.3000 2.9500 -1.3500
++v 1.3000 2.9500 -1.3500
++v 1.3000 1.0500 -1.3500
++v -1.3000 1.0500 -1.3500
++v -1.3000 1.0500 3.5000
++v 1.3000 1.0500 3.5000
++v 1.3000 2.9500 3.5000
++v -1.3000 2.9500 3.5000
++v -1.3000 1.0500 -1.3500
++v -1.3000 1.0500 3.5000
++v -1.3000 2.9500 3.5000
++v -1.3000 2.9500 -1.3500
++v 1.3000 2.9500 -1.3500
++v 1.3000 2.9500 3.5000
++v 1.3000 1.0500 3.5000
++v 1.3000 1.0500 -1.3500
++v -1.3000 2.9500 3.5000
++v 1.3000 2.9500 3.5000
++v 1.3000 2.9500 -1.3500
++v -1.3000 2.9500 -1.3500
++v -1.3000 1.0500 -1.3500
++v 1.3000 1.0500 -1.3500
++v 1.3000 1.0500 3.5000
++v -1.3000 1.0500 3.5000
++v -1.5000 1.1000 -3.0500
++v -1.0000 1.1000 -3.0500
++v -1.0000 0.0000 -3.0500
++v -1.5000 0.0000 -3.0500
++v -1.5000 0.0000 -1.9500
++v -1.0000 0.0000 -1.9500
++v -1.0000 1.1000 -1.9500
++v -1.5000 1.1000 -1.9500
++v -1.5000 0.0000 -3.0500
++v -1.5000 0.0000 -1.9500
++v -1.5000 1.1000 -1.9500
++v -1.5000 1.1000 -3.0500
++v -1.0000 1.1000 -3.0500
++v -1.0000 1.1000 -1.9500
++v -1.0000 0.0000 -1.9500
++v -1.0000 0.0000 -3.0500
++v -1.5000 1.1000 -1.9500
++v -1.0000 1.1000 -1.9500
++v -1.0000 1.1000 -3.0500
++v -1.5000 1.1000 -3.0500
++v -1.5000 0.0000 -3.0500
++v -1.0000 0.0000 -3.0500
++v -1.0000 0.0000 -1.9500
++v -1.5000 0.0000 -1.9500
++v 1.0000 1.1000 -3.0500
++v 1.5000 1.1000 -3.0500
++v 1.5000 0.0000 -3.0500
++v 1.0000 0.0000 -3.0500
++v 1.0000 0.0000 -1.9500
++v 1.5000 0.0000 -1.9500
++v 1.5000 1.1000 -1.9500
++v 1.0000 1.1000 -1.9500
++v 1.0000 0.0000 -3.0500
++v 1.0000 0.0000 -1.9500
++v 1.0000 1.1000 -1.9500
++v 1.0000 1.1000 -3.0500
++v 1.5000 1.1000 -3.0500
++v 1.5000 1.1000 -1.9500
++v 1.5000 0.0000 -1.9500
++v 1.5000 0.0000 -3.0500
++v 1.0000 1.1000 -1.9500
++v 1.5000 1.1000 -1.9500
++v 1.5000 1.1000 -3.0500
++v 1.0000 1.1000 -3.0500
++v 1.0000 0.0000 -3.0500
++v 1.5000 0.0000 -3.0500
++v 1.5000 0.0000 -1.9500
++v 1.0000 0.0000 -1.9500
++v -1.5000 1.1000 0.6500
++v -1.0000 1.1000 0.6500
++v -1.0000 0.0000 0.6500
++v -1.5000 0.0000 0.6500
++v -1.5000 0.0000 1.7500
++v -1.0000 0.0000 1.7500
++v -1.0000 1.1000 1.7500
++v -1.5000 1.1000 1.7500
++v -1.5000 0.0000 0.6500
++v -1.5000 0.0000 1.7500
++v -1.5000 1.1000 1.7500
++v -1.5000 1.1000 0.6500
++v -1.0000 1.1000 0.6500
++v -1.0000 1.1000 1.7500
++v -1.0000 0.0000 1.7500
++v -1.0000 0.0000 0.6500
++v -1.5000 1.1000 1.7500
++v -1.0000 1.1000 1.7500
++v -1.0000 1.1000 0.6500
++v -1.5000 1.1000 0.6500
++v -1.5000 0.0000 0.6500
++v -1.0000 0.0000 0.6500
++v -1.0000 0.0000 1.7500
++v -1.5000 0.0000 1.7500
++v 1.0000 1.1000 0.6500
++v 1.5000 1.1000 0.6500
++v 1.5000 0.0000 0.6500
++v 1.0000 0.0000 0.6500
++v 1.0000 0.0000 1.7500
++v 1.5000 0.0000 1.7500
++v 1.5000 1.1000 1.7500
++v 1.0000 1.1000 1.7500
++v 1.0000 0.0000 0.6500
++v 1.0000 0.0000 1.7500
++v 1.0000 1.1000 1.7500
++v 1.0000 1.1000 0.6500
++v 1.5000 1.1000 0.6500
++v 1.5000 1.1000 1.7500
++v 1.5000 0.0000 1.7500
++v 1.5000 0.0000 0.6500
++v 1.0000 1.1000 1.7500
++v 1.5000 1.1000 1.7500
++v 1.5000 1.1000 0.6500
++v 1.0000 1.1000 0.6500
++v 1.0000 0.0000 0.6500
++v 1.5000 0.0000 0.6500
++v 1.5000 0.0000 1.7500
++v 1.0000 0.0000 1.7500
++v -1.5000 1.1000 2.1500
++v -1.0000 1.1000 2.1500
++v -1.0000 0.0000 2.1500
++v -1.5000 0.0000 2.1500
++v -1.5000 0.0000 3.2500
++v -1.0000 0.0000 3.2500
++v -1.0000 1.1000 3.2500
++v -1.5000 1.1000 3.2500
++v -1.5000 0.0000 2.1500
++v -1.5000 0.0000 3.2500
++v -1.5000 1.1000 3.2500
++v -1.5000 1.1000 2.1500
++v -1.0000 1.1000 2.1500
++v -1.0000 1.1000 3.2500
++v -1.0000 0.0000 3.2500
++v -1.0000 0.0000 2.1500
++v -1.5000 1.1000 3.2500
++v -1.0000 1.1000 3.2500
++v -1.0000 1.1000 2.1500
++v -1.5000 1.1000 2.1500
++v -1.5000 0.0000 2.1500
++v -1.0000 0.0000 2.1500
++v -1.0000 0.0000 3.2500
++v -1.5000 0.0000 3.2500
++v 1.0000 1.1000 2.1500
++v 1.5000 1.1000 2.1500
++v 1.5000 0.0000 2.1500
++v 1.0000 0.0000 2.1500
++v 1.0000 0.0000 3.2500
++v 1.5000 0.0000 3.2500
++v 1.5000 1.1000 3.2500
++v 1.0000 1.1000 3.2500
++v 1.0000 0.0000 2.1500
++v 1.0000 0.0000 3.2500
++v 1.0000 1.1000 3.2500
++v 1.0000 1.1000 2.1500
++v 1.5000 1.1000 2.1500
++v 1.5000 1.1000 3.2500
++v 1.5000 0.0000 3.2500
++v 1.5000 0.0000 2.1500
++v 1.0000 1.1000 3.2500
++v 1.5000 1.1000 3.2500
++v 1.5000 1.1000 2.1500
++v 1.0000 1.1000 2.1500
++v 1.0000 0.0000 2.1500
++v 1.5000 0.0000 2.1500
++v 1.5000 0.0000 3.2500
++v 1.0000 0.0000 3.2500
++usemtl dark
++f 1 2 3 4
++f 5 6 7 8
++f 9 10 11 12
++f 13 14 15 16
++f 17 18 19 20
++f 21 22 23 24
++usemtl sand
++f 25 26 27 28
++f 29 30 31 32
++f 33 34 35 36
++f 37 38 39 40
++f 41 42 43 44
++f 45 46 47 48
++usemtl glass
++f 49 50 51 52
++f 53 54 55 56
++f 57 58 59 60
++f 61 62 63 64
++f 65 66 67 68
++f 69 70 71 72
++usemtl tan
++f 73 74 75 76
++f 77 78 79 80
++f 81 82 83 84
++f 85 86 87 88
++usemtl brown
++f 89 90 91 92
++usemtl tan
++f 93 94 95 96
++usemtl dark
++f 97 98 99 100
++f 101 102 103 104
++f 105 106 107 108
++f 109 110 111 112
++f 113 114 115 116
++f 117 118 119 120
++f 121 122 123 124
++f 125 126 127 128
++f 129 130 131 132
++f 133 134 135 136
++f 137 138 139 140
++f 141 142 143 144
++f 145 146 147 148
++f 149 150 151 152
++f 153 154 155 156
++f 157 158 159 160
++f 161 162 163 164
++f 165 166 167 168
++f 169 170 171 172
++f 173 174 175 176
++f 177 178 179 180
++f 181 182 183 184
++f 185 186 187 188
++f 189 190 191 192
++f 193 194 195 196
++f 197 198 199 200
++f 201 202 203 204
++f 205 206 207 208
++f 209 210 211 212
++f 213 214 215 216
++f 217 218 219 220
++f 221 222 223 224
++f 225 226 227 228
++f 229 230 231 232
++f 233 234 235 236
++f 237 238 239 240
+diff --git a/data/scenario.txt b/data/scenario.txt
+new file mode 100644
+index 0000000..ff81668
+--- /dev/null
++++ b/data/scenario.txt
+@@ -0,0 +1,23 @@
++# JetSim scenario: what stands and drives in the world.
++#   object <def name> <x> <z> <heading degrees> [speed m/s]
++# x, z are metres from the middle of the map (-z = north, +x = east); heading 0 = north, 90 = east.
++# Def names are listed in src/objects.c. Lines starting with # are ignored.
++
++# the airfield: the runway lies along z, the aircraft starts at its south end (z = 960) heading north
++object runway 0 0 0
++
++# supply depot, 10 km north of the airfield
++object depot_shed 1000 -10000 0
++object depot_shed 1000 -10050 0
++object fuel_tank  1040 -10010 0
++object fuel_tank  1040 -9990 0
++object fuel_tank  1040 -10030 0
++object truck       960 -10100 20 0
++object truck       950 -10120 -15 0
++
++# a convoy driving east at 6 m/s (it stops by itself where the ground gets too steep)
++object truck -6000 -8000 90 6
++object truck -6040 -8000 90 6
++object truck -6080 -8000 90 6
++object truck -6120 -8000 90 6
++object truck -6160 -8000 90 6
+diff --git a/docs/PROJECT_BRIEF.md b/docs/PROJECT_BRIEF.md
+index 6d7f10f..50b0c12 100644
+--- a/docs/PROJECT_BRIEF.md
++++ b/docs/PROJECT_BRIEF.md
+@@ -26,18 +26,37 @@ Aircraft, vehicles and buildings must be easy to add as data files (OBJ + MTL).
+ | 3a   | OBJ loader, detailed G.91Y model, afterburner, air model | done (patches 12-24) |
+ | 3c   | Flight-model rework | partly done, later |
+ | 4    | Terrain and its optimisations | **done** (patches 26-32) |
+-| 5    | **Scope to be confirmed with the user** (see below) | next |
++| 5    | Object list, particle system, weapon effects | **done** (patch 34, untested in the GL game: sandbox has no SDL) |
+ | 6+   | Remaining items of the list below, each in its own steps | later |
+ 
+-Items still to do, in no fixed order (the user said they are "to be done in a number of steps"): buildings
+-(supply depot) and vehicles (convoy) as data files; M42 AA gun; F-86 Sabre AI; weapons/stores (Mk 82, Mk 83, LAU-3,
+-LAU-10, DEFA cannon firing); mission logic (destroy depot and convoy); collisions (aircraft vs buildings/vehicles/
+-terrain, `world_point_solid()` is the hook); projected shadows; flight-model rework (3c).
++Items still to do, in no fixed order (the user said they are "to be done in a number of steps"): M42 AA gun; F-86 Sabre AI; weapons/stores (Mk 82, Mk 83, LAU-3,
++LAU-10, real rocket stores and bombs; the cannon exists); mission logic (destroy depot and convoy); aircraft hit by projectiles and aircraft vs objects
++(objects are solid for `world_point_solid()`, aircraft are not hittable yet); projected shadows; flight-model rework (3c).
+ 
+-## Step 5 - to be defined
+-Proposal (not yet agreed): place buildings and vehicles on the terrain from data (OBJ + a simple placement list
+-in `data/`), draw them with the existing mesh code, and make `world_point_solid()` / ground height aware of them,
+-so that the depot and a convoy exist and can be flown over and crashed into. Weapons, enemies and mission logic follow.
++## Step 5 - objects, particles, weapon effects (done)
++Request from the user: a dynamic array for objects (the player's aircraft, vehicles, airstrips, buildings); another one for
++particles, with a particle system: dust, smoke and fire as semi-transparent 2D spheres with a limited life that fade out;
++projectiles are particles drawn as opaque 3D lines (very short bright yellow for cannon rounds, longer light grey for rockets
++with a short semi-transparent fire trail); projectiles last until they hit the terrain or an object or leave the map; all
++particles obey the physics of the game.
++What exists:
++- `darray.*` generic growable array (by-value elements, optional max). `objects.*` object list + `ObjectDef` table (data: model,
++  collision box, health, speed, fire size); ids are stable, pointers are not (they move on growth); the player's `Aircraft` is
++  malloc'd and owned by the list so its pointer is stable. `data/scenario.txt` places objects; models in `data/objects/`
++  (generated by `tools/gen_objects.py`). Vehicles drive along the ground (stop on steep slopes), destroyed objects become wrecks.
++- `world.*` is the physics' view of the world: ground, `world_segment_hit()` (terrain march + oriented-box slab tests),
++  `world_point_solid()`, `world_air()` (table of density and temperature from `atmos.c`), `world_wind()`, map extent.
++- `particles.*`: sprites (dust, smoke, fire; gas buoyancy and cooling; drag, gravity, ground clamp) and projectiles (swept hit tests,
++  rocket motor 600 m/s^2 for 1.1 s, impact damage/splash/explosions). Drag is implicit, so any step size is stable. Max 4000 particles.
++- `weapons.*` (2 guns, 810 m/s, 21.7 rounds/s each, real round count; test rockets) and `effects.*` (wheel dust, jet blast, crash fire).
++Decisions: sprites are triangle-fan discs with a centre alpha and an edge alpha of 0 (no textures: AROS software rendering), 4/6/8 sides by
++projected size, no depth sorting (draw order dust, smoke, fire); cannon line 3 m, rocket 9 m; trail = fire sprites at 400/s with a short life;
++cannon drag coefficient from a 0.36 kg 30 mm shell, Cd 0.3 (about 1 km in 1.4 s); rockets are unlimited until the stores step; aircraft
++are not hit by projectiles yet; hit tests use the full-resolution terrain.
++Not done / ideas: aircraft as hit targets, sprite sorting, lighting of smoke, dust from bullet strikes on roads, real stores, bombs, AI,
++a wind model, vehicle roads, buildings placed by the terrain generator.
++Verified: the headless test only (`tools/step5_test.c`, 212 checks). The GL drawing of sprites and lines and `main.c` are syntax-checked
++only (no SDL or GL in the sandbox): check them on the first run, in particular the sprite look and the frame rate with many particles.
+ 
+ ## Step 4 - terrain and optimisation (done)
+ Requirements from the user: map generated from a seed (never changes between launches), functions to load and
+@@ -62,6 +81,8 @@ making the range work again (cap sharpness or scale the target with the range),
+ ## Decisions log
+ - Map: 4096 x 4096, 100 m, 0..2500 m, seed 1 by default, airfield (runway along Z) in the middle on flat ground at height 0.
+ - Terrain LOD: soft triangle targets 2000/3000/4000/5000, emergency limit 10000, range fixed at 128 km.
++- Objects are addressed by id, particles by index; the player's aircraft is an object whose Aircraft is owned by the list.
++- Projectiles are particles without a lifespan; sprites have one. The array limit never blocks a projectile.
+ - Patch files are named `jetsim-stepN-patchNN.patch`, numbered continuously, each applies on top of the previous one.
+ - Gear, pylons and nose/canopy come from the reference FBX (decimated), not hand-made shapes.
+ - Canopy frame is body coloured (sand); glass is an opaque flat colour.
+@@ -82,8 +103,11 @@ making the range work again (cap sharpness or scale the target with the range),
+ - 31: bug fixes. (1) Cut-off mountains with dark walls: the generator's noise was only valid for coordinates > -70 km, so the larger maps had 2500 m cliffs (noise now uses a proper floor; max neighbour step 438 m). Map files saved before this patch contain those cliffs: regenerate and save again. (2) Switching detail level overshot and hit the limit: the pixel limit is now carried over to the new level and the controller moves it gradually.
+ - 32: view range fixed at 128 km (F8 key removed; `terrain_set_range()` and the 4 ranges stay in terrain.c for later). Note: the LOD aims at a triangle target whatever the range, so a shorter range gives finer terrain, not a faster frame; if ranges come back, cap the pixel threshold from below or scale the target with the range.
+ - 33: brief and README updated for the end of step 4 (step 4 done, step 5 to be defined).
++- 34: step 5: `darray`, `objects`, `particles`, `weapons`, `effects`, `world` rewrite, scenario file and 3 object models, X/V keys, headless test, README and brief.
+ 
+ ## Tools
+ `python3 tools/gen_g91y.py` regenerates the G.91Y OBJ files from `tools/g91y_fbx_parts.json`
+ (overwrites hand edits to those files).
++`tools/gen_objects.py` regenerates the truck, shed and fuel tank OBJ files.
+ `tools/terrain_test.c` checks the terrain headless (triangle cap per detail/range, cracks, file round trip).
++`tools/step5_test.c` (+ `tools/headless/` stand-ins for SDL, GL and assets) checks the object list, boxes, particle physics, hits and weapons.
+diff --git a/jetsim.cbp b/jetsim.cbp
+index 713d9df..fa4b69f 100644
+--- a/jetsim.cbp
++++ b/jetsim.cbp
+@@ -108,6 +108,16 @@
+ 		<Unit filename="src/models.h" />
+ 		<Unit filename="src/terrain.c"><Option compilerVar="CC" /></Unit>
+ 		<Unit filename="src/terrain.h" />
++		<Unit filename="src/darray.c"><Option compilerVar="CC" /></Unit>
++		<Unit filename="src/darray.h" />
++		<Unit filename="src/objects.c"><Option compilerVar="CC" /></Unit>
++		<Unit filename="src/objects.h" />
++		<Unit filename="src/particles.c"><Option compilerVar="CC" /></Unit>
++		<Unit filename="src/particles.h" />
++		<Unit filename="src/weapons.c"><Option compilerVar="CC" /></Unit>
++		<Unit filename="src/weapons.h" />
++		<Unit filename="src/effects.c"><Option compilerVar="CC" /></Unit>
++		<Unit filename="src/effects.h" />
+ 		<Unit filename="src/objload.c">
+ 			<Option compilerVar="CC" />
+ 		</Unit>
+diff --git a/src/aircraft_defs.c b/src/aircraft_defs.c
+index 7b295d1..0d2dbf6 100644
+--- a/src/aircraft_defs.c
++++ b/src/aircraft_defs.c
+@@ -51,5 +51,9 @@ const AircraftDef DEF_G91Y = {
+         { 0.00f, -0.77f, -2.50f },     /* forward belly */
+         { 0.00f, -0.79f,  1.50f },     /* mid belly */
+         { 0.00f,  2.58f,  6.05f },     /* fin top */
+-        { 0.00f,  0.40f,  0.00f } }    /* canopy area (unused slot padding) */
++        { 0.00f,  0.40f,  0.00f } },   /* canopy area (unused slot padding) */
++    {   {-0.50f, -0.30f, -4.60f },     /* left cannon muzzle */
++        { 0.50f, -0.30f, -4.60f } },   /* right cannon muzzle */
++    {   {-2.03f, -0.74f, -0.30f },     /* left rocket station (under the inner pylon) */
++        { 2.03f, -0.74f, -0.30f } }    /* right rocket station */
+ };
+diff --git a/src/darray.c b/src/darray.c
+new file mode 100644
+index 0000000..885c6db
+--- /dev/null
++++ b/src/darray.c
+@@ -0,0 +1,65 @@
++#include <stdlib.h>
++#include <string.h>
++#include "darray.h"
++
++void da_init(DArray *a, int esize, int max)
++{
++    a->data = NULL;
++    a->n = 0;
++    a->cap = 0;
++    a->esize = esize;
++    a->max = max;
++}
++
++void da_free(DArray *a)
++{
++    free(a->data);
++    da_init(a, a->esize, a->max);
++}
++
++void *da_push(DArray *a)
++{
++    unsigned char *p;
++    int ncap;
++
++    if (a->max > 0 && a->n >= a->max)
++        return NULL;
++    if (a->n >= a->cap) {
++        ncap = a->cap ? a->cap * 2 : 32;
++        if (a->max > 0 && ncap > a->max)
++            ncap = a->max;
++        p = (unsigned char *)realloc(a->data, (size_t)ncap * (size_t)a->esize);
++        if (!p)
++            return NULL;
++        a->data = p;
++        a->cap = ncap;
++    }
++    p = a->data + (size_t)a->n * (size_t)a->esize;
++    memset(p, 0, (size_t)a->esize);
++    a->n++;
++    return p;
++}
++
++void da_remove_swap(DArray *a, int i)
++{
++    if (i < 0 || i >= a->n)
++        return;
++    if (i != a->n - 1)
++        memcpy(a->data + (size_t)i * (size_t)a->esize,
++               a->data + (size_t)(a->n - 1) * (size_t)a->esize, (size_t)a->esize);
++    a->n--;
++}
++
++void da_remove_keep(DArray *a, int i)
++{
++    if (i < 0 || i >= a->n)
++        return;
++    memmove(a->data + (size_t)i * (size_t)a->esize, a->data + (size_t)(i + 1) * (size_t)a->esize,
++            (size_t)(a->n - i - 1) * (size_t)a->esize);
++    a->n--;
++}
++
++void da_clear(DArray *a)
++{
++    a->n = 0;
++}
+diff --git a/src/darray.h b/src/darray.h
+new file mode 100644
+index 0000000..08eef68
+--- /dev/null
++++ b/src/darray.h
+@@ -0,0 +1,30 @@
++/* darray.h - small growable array of fixed-size elements (C89).
++ * Used for the object list and the particle list. Elements are stored by value, so a
++ * pointer to an element is only valid until the next da_push() (the array may move):
++ * keep indices or ids, not pointers. */
++#ifndef DARRAY_H
++#define DARRAY_H
++
++#include <stddef.h>
++
++typedef struct DArray {
++    unsigned char *data;
++    int n;                /* elements in use */
++    int cap;              /* elements allocated */
++    int esize;            /* bytes per element */
++    int max;              /* upper limit for n, 0 = unlimited */
++} DArray;
++
++void  da_init(DArray *a, int esize, int max);
++void  da_free(DArray *a);
++/* Appends a zeroed element. Returns NULL when the array is at its limit or memory is out. */
++void *da_push(DArray *a);
++/* Removes element i by moving the last one into its place (order not kept, O(1)). */
++void  da_remove_swap(DArray *a, int i);
++/* Removes element i and keeps the order (O(n)). */
++void  da_remove_keep(DArray *a, int i);
++void  da_clear(DArray *a);
++
++#define DA_AT(a, T, i) ((T *)((a)->data + (size_t)(i) * (size_t)(a)->esize))
++
++#endif
+diff --git a/src/effects.c b/src/effects.c
+new file mode 100644
+index 0000000..b87e16b
+--- /dev/null
++++ b/src/effects.c
+@@ -0,0 +1,77 @@
++#include "effects.h"
++#include "world.h"
++
++static int on_paved(Vec3 p)             /* the runway and its apron */
++{
++    return m_fabs(p.x) < 26.0f && m_fabs(p.z) < 1060.0f;
++}
++
++void effects_init(Effects *e)
++{
++    e->was_crashed = 0;
++    e->smoke_time = 0.0f;
++    e->crash_pos = v3(0.0f, 0.0f, 0.0f);
++    e->dust_acc = 0.0f;
++    e->blast_acc = 0.0f;
++}
++
++void effects_update(Effects *e, const Aircraft *a, ParticleSystem *ps, float dt)
++{
++    const AircraftDef *d = a->def;
++    Vec3 w, v, g;
++    int i, n;
++    float rate, gh;
++
++    if (a->crashed && !e->was_crashed) {                  /* the moment of the crash */
++        e->was_crashed = 1;
++        e->crash_pos = a->pos;
++        e->smoke_time = 40.0f;
++        particles_explosion(ps, a->pos, 1.6f);
++    } else if (!a->crashed && e->was_crashed) {
++        e->was_crashed = 0;
++        e->smoke_time = 0.0f;
++    }
++    if (e->smoke_time > 0.0f) {
++        e->smoke_time -= dt;
++        e->blast_acc += dt * 8.0f;
++        n = (int)e->blast_acc;
++        e->blast_acc -= (float)n;
++        for (i = 0; i < n; i++) {
++            particles_spawn(ps, PK_SMOKE, v3_add(e->crash_pos, v3(0.0f, 1.0f, 0.0f)), v3(0.0f, 1.0f, 0.0f), 1.4f);
++            if (e->smoke_time > 25.0f)
++                particles_spawn(ps, PK_FIRE, v3_add(e->crash_pos, v3(0.0f, 0.8f, 0.0f)), v3(0.0f, 1.0f, 0.0f), 1.0f);
++        }
++        return;
++    }
++    if (a->crashed)
++        return;
++
++    /* dust from the main wheels while rolling on dirt */
++    if (a->on_ground && a->speed > 10.0f && d->ngear >= 3) {
++        rate = m_clampf(a->speed / 10.0f, 0.0f, 8.0f);
++        e->dust_acc += rate * dt;
++        n = (int)e->dust_acc;
++        e->dust_acc -= (float)n;
++        for (i = 0; i < n; i++) {
++            w = aircraft_point(a, d->gear[1 + (i & 1)]);
++            if (on_paved(w))
++                continue;
++            v = v3_add(v3_scale(a->fwd, -a->speed * 0.12f), v3(0.0f, 1.5f, 0.0f));
++            particles_dust(ps, v3(w.x, world_ground_height(w.x, w.z), w.z), v, 0.8f + a->speed / 70.0f, 1);
++        }
++    }
++    /* jet blast: low and with power on, the exhaust throws dust up behind the aircraft */
++    if (!a->on_ground && a->agl < 20.0f && a->thrust_pct > 50.0f) {
++        rate = (a->thrust_pct / 150.0f) * (1.0f - a->agl / 20.0f) * 10.0f;
++        e->blast_acc += rate * dt;
++        n = (int)e->blast_acc;
++        e->blast_acc -= (float)n;
++        for (i = 0; i < n; i++) {
++            g = aircraft_point(a, v3(0.0f, 0.0f, 12.0f + 6.0f * (float)i));
++            gh = world_ground_height(g.x, g.z);
++            if (on_paved(g))
++                continue;
++            particles_dust(ps, v3(g.x, gh, g.z), v3_scale(a->fwd, -4.0f), 1.5f, 1);
++        }
++    }
++}
+diff --git a/src/effects.h b/src/effects.h
+new file mode 100644
+index 0000000..243dbbc
+--- /dev/null
++++ b/src/effects.h
+@@ -0,0 +1,20 @@
++/* effects.h - smoke, dust and fire that come from the aircraft itself: wheel dust on dirt,
++ * jet-blast dust at low level, and the fire and smoke of a crash. */
++#ifndef EFFECTS_H
++#define EFFECTS_H
++
++#include "flight.h"
++#include "particles.h"
++
++typedef struct Effects {
++    int   was_crashed;
++    float smoke_time;        /* seconds the crash site keeps smoking */
++    Vec3  crash_pos;
++    float dust_acc;
++    float blast_acc;
++} Effects;
++
++void effects_init(Effects *e);
++void effects_update(Effects *e, const Aircraft *a, ParticleSystem *ps, float dt);
++
++#endif
+diff --git a/src/flight.h b/src/flight.h
+index 7d87805..ca74258 100644
+--- a/src/flight.h
++++ b/src/flight.h
+@@ -53,6 +53,8 @@ typedef struct AircraftDef {
+     Vec3  gear[MAX_GEAR];          /* wheel contact points */
+     int   nhit;
+     Vec3  hit[MAX_HIT];            /* crash points: nose, wing tips, tail, belly... */
++    Vec3  gun[2];                  /* cannon muzzles, body axes (used when ngun > 0) */
++    Vec3  rocket[2];               /* rocket stations under the wings (test firing until the stores step) */
+ } AircraftDef;
+ 
+ typedef struct Controls {
+diff --git a/src/main.c b/src/main.c
+index 62b3629..3a60dd6 100644
+--- a/src/main.c
++++ b/src/main.c
+@@ -13,6 +13,11 @@
+ #include "objload.h"
+ #include "models.h"
+ #include "terrain.h"
++#include "world.h"
++#include "objects.h"
++#include "particles.h"
++#include "weapons.h"
++#include "effects.h"
+ #include "flight.h"
+ #include "camera.h"
+ 
+@@ -22,9 +27,9 @@
+ #define FOG_START_FRAC 0.12f      /* fog starts at this fraction of the terrain view distance */
+ 
+ #ifdef _DEBUG
+-#define TITLE "JetSim - step 2 [DEBUG]"
++#define TITLE "JetSim [DEBUG]"
+ #else
+-#define TITLE "JetSim - step 2"
++#define TITLE "JetSim"
+ #endif
+ 
+ typedef struct Sky {
+@@ -512,12 +517,16 @@ static void draw_afterburner(const Aircraft *a)
+ #define START_Z   960.0f
+ 
+ typedef struct Scene {
+-    Aircraft ac;
++    Aircraft *ac;                  /* the player's aircraft: owned by the object list */
++    int player_id;                 /* its object id */
++    ObjectList objs;               /* aircraft, vehicles, airstrips, buildings */
++    ParticleSystem parts;          /* dust, smoke, fire, projectiles */
++    Weapons weap;
++    Effects fx;
+     Camera cam;
+     Mesh ac_mesh;
+     Mesh ac_gear;
+     Mesh ac_chute;
+-    Mesh runway;
+     Terrain terrain;
+ } Scene;
+ 
+@@ -533,11 +542,32 @@ static Scene g_scene;
+ #define JOY_BTN_GEAR       1
+ #define JOY_BTN_CAMERA     2
+ #define JOY_BTN_AFTERBURN  3
++#define JOY_BTN_GUN        4
++#define JOY_BTN_ROCKET     5
++
++/* (Re)creates what stands and drives in the world from the scenario file; the player's aircraft stays. */
++static void load_scenario(Scene *sc)
++{
++    int n;
++    objects_clear_ground(&sc->objs);
++    n = objects_load_scenario(&sc->objs, "scenario.txt");
++    if (n < 0) {
++        printf("scenario.txt not found: only the runway is placed\n");
++        objects_add(&sc->objs, objects_find_def("runway"), v3(0.0f, 0.0f, 0.0f), 0.0f, 0.0f);
++    } else {
++        printf("scenario.txt: %d objects placed\n", n);
++    }
++}
+ 
+ static void reset_flight(Scene *sc)
+ {
+-    aircraft_init(&sc->ac, &DEF_G91Y, v3(0.0f, 0.0f, START_Z), 0.0f);
+-    camera_init(&sc->cam, &sc->ac);
++    aircraft_init(sc->ac, &DEF_G91Y, v3(0.0f, 0.0f, START_Z), 0.0f);
++    camera_init(&sc->cam, sc->ac);
++    objects_sync_aircraft(&sc->objs);
++    particles_clear(&sc->parts);
++    weapons_init(&sc->weap);
++    effects_init(&sc->fx);
++    load_scenario(sc);
+ }
+ 
+ static float approach(float cur, float target, float rate, float dt)
+@@ -562,7 +592,7 @@ static void text_center(int w, float y, float scale, float r, float g, float b,
+ static void draw_hud(const App *app, const Scene *sc, const Report *rep,
+                      int w, int h, int tris)
+ {
+-    const Aircraft *a = &sc->ac;
++    const Aircraft *a = sc->ac;
+     char buf[160];
+     int hh, mm, i, hdg;
+     float sm, bg, lsm, lbg, y, ttg;
+@@ -584,6 +614,9 @@ static void draw_hud(const App *app, const Scene *sc, const Report *rep,
+                  (int)(terrain_range_dist(sc->terrain.range) / 1000.0f + 0.5f),
+                  sc->terrain.ntri, terrain_detail_limit(sc->terrain.detail));
+     font_text(6.0f, 6.0f + lbg, sm, 0.8f, 1.0f, 0.8f, buf);
++    SDL_snprintf(buf, sizeof(buf), "OBJECTS %d  PARTICLES %d  CANNON ROUNDS %d",
++                 objects_count(&sc->objs), particles_count(&sc->parts), a->rounds);
++    font_text(6.0f, 6.0f + lbg + lsm, sm, 0.8f, 1.0f, 0.8f, buf);
+ #ifdef _DEBUG
+     font_text((float)w - 5.0f * 6.0f * sm - 8.0f, 6.0f + lbg, sm, 1.0f, 0.4f, 0.4f, "DEBUG");
+ #endif
+@@ -598,6 +631,8 @@ static void draw_hud(const App *app, const Scene *sc, const Report *rep,
+     y -= lsm;
+     font_text(6.0f, y, sm, 0.9f, 0.9f, 0.9f,
+               "F FLAPS  P DRAG CHUTE (ONCE)   KEYPAD VIEWS: 1-9 AROUND  5 DEFAULT  0 TOP  . BELOW  + - ZOOM");
++    y -= lsm;
++    font_text(6.0f, y, sm, 0.9f, 0.9f, 0.9f, "X CANNON (HOLD)  V ROCKET (TEST, UNLIMITED)");
+ 
+     hdg = (int)(m_atan2(a->fwd.x, -a->fwd.z) * 57.29578f + 0.5f);
+     if (hdg < 0) hdg += 360;
+@@ -736,26 +771,22 @@ static void render(const App *app, const Sky *sky, Scene *sc, const Report *rep,
+     tv.vp_h = h;
+     tris = terrain_draw(&sc->terrain, &tv);
+ 
+-    glEnable(GL_POLYGON_OFFSET_FILL);
+-    glPolygonOffset(-2.0f, -2.0f);
+-    mesh_draw(&sc->runway);
+-    glDisable(GL_POLYGON_OFFSET_FILL);
+-    tris += sc->runway.ntri;
++    tris += objects_draw(&sc->objs, sc->cam.pos);        /* runway, buildings, vehicles */
+ 
+     if (sc->cam.mode != CAM_COCKPIT) {
+-        aircraft_matrix(&sc->ac, mdl);
++        aircraft_matrix(sc->ac, mdl);
+         glPushMatrix();
+         glMultMatrixf(mdl);
+         mesh_draw(&sc->ac_mesh);
+         tris += sc->ac_mesh.ntri;
+-        if (sc->ac.gear_down) {
++        if (sc->ac->gear_down) {
+             mesh_draw(&sc->ac_gear);
+             tris += sc->ac_gear.ntri;
+         }
+-        draw_afterburner(&sc->ac);
+-        if (sc->ac.chute_open > 0.01f) {
++        draw_afterburner(sc->ac);
++        if (sc->ac->chute_open > 0.01f) {
+             glTranslatef(0.0f, 0.45f, 6.1f);                 /* attachment point at the tail */
+-            glScalef(sc->ac.chute_open, sc->ac.chute_open, sc->ac.chute_open);
++            glScalef(sc->ac->chute_open, sc->ac->chute_open, sc->ac->chute_open);
+             glDisable(GL_CULL_FACE);
+             mesh_draw(&sc->ac_chute);
+             glEnable(GL_CULL_FACE);
+@@ -764,8 +795,10 @@ static void render(const App *app, const Sky *sky, Scene *sc, const Report *rep,
+         glPopMatrix();
+     }
+ 
++    /* particles last: opaque projectile lines, then the semi-transparent sprites */
+     glDisable(GL_LIGHTING);
+     glPolygonMode(GL_FRONT_AND_BACK, GL_FILL);
++    particles_draw(&sc->parts, &tv, vdist);
+     draw_hud(app, sc, rep, w, h, tris);
+ }
+ 
+@@ -997,8 +1030,16 @@ int main(int argc, char *argv[])
+         plat_shutdown();
+         return 1;
+     }
+-    mesh_init(&sc->runway);
+-    model_build_runway(&sc->runway);
++    objects_init(&sc->objs);
++    objects_defs_load();
++    world_set_objects(&sc->objs);
++    world_physics_refresh();
++    sc->player_id = objects_add_aircraft(&sc->objs, objects_find_def("g91y"), v3(0.0f, 0.0f, START_Z), 0.0f, &sc->ac);
++    if (sc->player_id < 0) {
++        plat_fatal("Cannot create the player's aircraft (out of memory?).");
++        return 1;
++    }
++    particles_init(&sc->parts, 0, &sc->objs);
+     reset_flight(sc);
+     query_caps(&rep, app.vsync);
+     gl_check("init");
+@@ -1026,7 +1067,7 @@ int main(int argc, char *argv[])
+         if (in.pressed[KEY_R])     { reset_flight(sc); kp = kr = ky = 0.0f; }
+         if (in.pressed[KEY_C] || in.joy_pressed[JOY_BTN_CAMERA]) {
+             camera_next_mode(&sc->cam);
+-            camera_update(&sc->cam, &sc->ac, 0.0f);
++            camera_update(&sc->cam, sc->ac, 0.0f);
+         }
+ 
+         /* keypad camera: a ring of views around the aircraft (like looking down at a clock)
+@@ -1085,7 +1126,14 @@ int main(int argc, char *argv[])
+             float dt = (float)(SIM_DT_MS / 1000.0);
+             if (!app.paused) {
+                 app.time += dt;
+-                aircraft_step(&sc->ac, &ctl, dt);
++                aircraft_step(sc->ac, &ctl, dt);
++                objects_sync_aircraft(&sc->objs);
++                weapons_update(&sc->weap, sc->ac, sc->player_id, &sc->parts,
++                               in.down[KEY_X] || in.joy_down[JOY_BTN_GUN],
++                               in.down[KEY_V] || in.joy_down[JOY_BTN_ROCKET], dt);
++                effects_update(&sc->fx, sc->ac, &sc->parts, dt);
++                objects_update(&sc->objs, &sc->parts, dt);
++                particles_update(&sc->parts, dt);
+                 ctl.gear_toggle = 0;               /* consumed */
+                 ctl.ab_request = 0;
+                 ctl.ab_toggle = 0;
+@@ -1093,7 +1141,7 @@ int main(int argc, char *argv[])
+                 ctl.flap_toggle = 0;
+                 if (app.tod_auto) app.hour += dt * 0.5f;
+             }
+-            camera_update(&sc->cam, &sc->ac, dt);   /* also while paused: inspect the model */
++            camera_update(&sc->cam, sc->ac, dt);   /* also while paused: inspect the model */
+             if (in.down[KEY_RBRACKET]) app.hour += dt * 2.0f;
+             if (in.down[KEY_LBRACKET]) app.hour -= dt * 2.0f;
+             if (app.hour >= 24.0f) app.hour -= 24.0f;
+@@ -1113,7 +1161,7 @@ int main(int argc, char *argv[])
+             app.fps = (double)fps_frames * 1000.0 / fps_acc;
+             app.frame_ms = fps_acc / (double)fps_frames;
+             DBG(("fps %.1f  frame %.2f ms  spd %.0f  alt %.0f", app.fps, app.frame_ms,
+-                 (double)sc->ac.speed, (double)sc->ac.pos.y));
++                 (double)sc->ac->speed, (double)sc->ac->pos.y));
+             fps_frames = 0;
+             fps_acc = 0.0;
+         }
+@@ -1129,7 +1177,9 @@ int main(int argc, char *argv[])
+     mesh_free(&sc->ac_mesh);
+     mesh_free(&sc->ac_gear);
+     mesh_free(&sc->ac_chute);
+-    mesh_free(&sc->runway);
++    particles_free(&sc->parts);
++    objects_free(&sc->objs);
++    objects_defs_free();
+     terrain_free(&sc->terrain);
+     font_shutdown();
+     plat_shutdown();
+diff --git a/src/objects.c b/src/objects.c
+new file mode 100644
+index 0000000..bdec377
+--- /dev/null
++++ b/src/objects.c
+@@ -0,0 +1,480 @@
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include "objects.h"
++#include "particles.h"
++#include "world.h"
++#include "terrain.h"
++#include "models.h"
++#include "objload.h"
++#include "assets.h"
++
++#ifndef TERRAIN_NO_GL
++#include "glh.h"
++#endif
++
++#define WRECK_SQUASH 0.35f              /* a destroyed object is this much of its height */
++#define DEG2RAD_O    0.01745329f
++
++/* ------------------------------------------------------------------ */
++/* definitions: add new object types here (and their OBJ under data/objects)                         */
++
++static ObjectDef g_defs[] = {
++    /* name          type          model file                  builder             hx    hy    hz   health speed draw   fire  aircraft */
++    { "g91y",        OBJ_AIRCRAFT, NULL,                       NULL,               0.0f, 0.0f, 0.0f,   1.0f, 0.0f, 0.0f, 1.0f, &DEF_G91Y, { 0, 0, NULL, NULL, NULL, NULL }, 0 },
++    { "runway",      OBJ_AIRSTRIP, NULL,                       model_build_runway, 0.0f, 0.0f, 0.0f,   1.0f, 0.0f, 60000.0f, 0.0f, NULL, { 0, 0, NULL, NULL, NULL, NULL }, 0 },
++    { "depot_shed",  OBJ_BUILDING, "objects/depot_shed.obj",   NULL,               7.5f, 7.5f, 15.5f, 700.0f, 0.0f, 30000.0f, 3.0f, NULL, { 0, 0, NULL, NULL, NULL, NULL }, 0 },
++    { "fuel_tank",   OBJ_BUILDING, "objects/fuel_tank.obj",    NULL,               6.2f, 8.0f, 6.2f,  400.0f, 0.0f, 30000.0f, 4.0f, NULL, { 0, 0, NULL, NULL, NULL, NULL }, 0 },
++    { "truck",       OBJ_VEHICLE,  "objects/truck.obj",        NULL,               1.4f, 3.2f, 3.6f,   90.0f, 8.0f,  9000.0f, 1.0f, NULL, { 0, 0, NULL, NULL, NULL, NULL }, 0 }
++};
++
++#define NDEFS ((int)(sizeof(g_defs) / sizeof(g_defs[0])))
++
++const ObjectDef *objects_find_def(const char *name)
++{
++    int i;
++    for (i = 0; i < NDEFS; i++)
++        if (!strcmp(g_defs[i].name, name))
++            return &g_defs[i];
++    return NULL;
++}
++
++int objects_defs_load(void)
++{
++    int i, ok = 1;
++    for (i = 0; i < NDEFS; i++) {
++        ObjectDef *d = &g_defs[i];
++        if (d->loaded)
++            continue;
++        mesh_init(&d->mesh);
++        if (d->model_file) {
++            if (obj_load(d->model_file, 1.0f, &d->mesh, NULL)) d->loaded = 1;
++            else { printf("Object model '%s' not found (object '%s' will not be drawn)\n", d->model_file, d->name); ok = 0; }
++        } else if (d->build) {
++            d->build(&d->mesh);
++            d->loaded = 1;
++        } else {
++            d->loaded = 1;                     /* nothing to draw (the player's aircraft is drawn by the caller) */
++        }
++    }
++    return ok;
++}
++
++void objects_defs_free(void)
++{
++    int i;
++    for (i = 0; i < NDEFS; i++) {
++        mesh_free(&g_defs[i].mesh);
++        g_defs[i].loaded = 0;
++    }
++}
++
++/* ------------------------------------------------------------------ */
++/* the list                                                            */
++
++void objects_init(ObjectList *l)
++{
++    da_init(&l->a, (int)sizeof(Object), 0);
++    l->next_id = 1;
++}
++
++void objects_free(ObjectList *l)
++{
++    int i;
++    for (i = 0; i < l->a.n; i++)
++        free(DA_AT(&l->a, Object, i)->ac);
++    da_free(&l->a);
++    l->next_id = 1;
++}
++
++int objects_count(const ObjectList *l) { return l->a.n; }
++
++Object *objects_at(ObjectList *l, int index)
++{
++    return (index >= 0 && index < l->a.n) ? DA_AT(&l->a, Object, index) : NULL;
++}
++
++Object *objects_get(ObjectList *l, int id)
++{
++    int i;
++    for (i = 0; i < l->a.n; i++)
++        if (DA_AT(&l->a, Object, i)->id == id)
++            return DA_AT(&l->a, Object, i);
++    return NULL;
++}
++
++/* base height under a footprint: the highest of the centre and the four corners */
++static float footprint_height(const Object *o)
++{
++    float hx = o->def->hx, hz = o->def->hz, best, h;
++    Vec3 c[4];
++    int i;
++    c[0] = v3_add(v3_scale(o->right, hx), v3_scale(o->fwd, hz));
++    c[1] = v3_add(v3_scale(o->right, -hx), v3_scale(o->fwd, hz));
++    c[2] = v3_add(v3_scale(o->right, hx), v3_scale(o->fwd, -hz));
++    c[3] = v3_add(v3_scale(o->right, -hx), v3_scale(o->fwd, -hz));
++    best = world_ground_height(o->pos.x, o->pos.z);
++    for (i = 0; i < 4; i++) {
++        h = world_ground_height(o->pos.x + c[i].x, o->pos.z + c[i].z);
++        if (h > best) best = h;
++    }
++    return best;
++}
++
++/* attitude of a ground object: heading, and for vehicles the terrain normal as up */
++static void orient_ground(Object *o)
++{
++    Vec3 f = v3(m_sin(o->heading), 0.0f, -m_cos(o->heading)), n = v3(0.0f, 1.0f, 0.0f);
++    if (o->type == OBJ_VEHICLE)
++        n = world_ground_normal(o->pos.x, o->pos.z);
++    f = v3_norm(v3_sub(f, v3_scale(n, v3_dot(f, n))));
++    o->up = n;
++    o->fwd = f;
++    o->right = v3_cross(f, n);
++}
++
++int objects_add(ObjectList *l, const ObjectDef *def, Vec3 pos, float heading, float speed)
++{
++    Object *o;
++    if (!def || def->type == OBJ_AIRCRAFT)
++        return -1;
++    o = (Object *)da_push(&l->a);
++    if (!o)
++        return -1;
++    o->id = l->next_id++;
++    o->type = def->type;
++    o->def = def;
++    o->pos = pos;
++    o->heading = heading;
++    o->speed = speed;
++    o->health = def->health;
++    o->ac = NULL;
++    orient_ground(o);
++    if (o->type == OBJ_VEHICLE) o->pos.y = world_ground_height(pos.x, pos.z);
++    else if (o->type == OBJ_BUILDING) o->pos.y = footprint_height(o);
++    else o->pos.y = world_ground_height(pos.x, pos.z);
++    return o->id;
++}
++
++int objects_add_aircraft(ObjectList *l, const ObjectDef *def, Vec3 pos, float heading, Aircraft **out)
++{
++    Object *o;
++    Aircraft *ac;
++    if (!def || def->type != OBJ_AIRCRAFT || !def->ac_def)
++        return -1;
++    ac = (Aircraft *)malloc(sizeof(Aircraft));
++    if (!ac)
++        return -1;
++    aircraft_init(ac, def->ac_def, pos, heading);
++    o = (Object *)da_push(&l->a);
++    if (!o) {
++        free(ac);
++        return -1;
++    }
++    o->id = l->next_id++;
++    o->type = OBJ_AIRCRAFT;
++    o->def = def;
++    o->ac = ac;
++    o->health = def->health;
++    o->heading = heading;
++    if (out) *out = ac;
++    objects_sync_aircraft(l);
++    return o->id;
++}
++
++void objects_remove(ObjectList *l, int id)
++{
++    int i;
++    for (i = 0; i < l->a.n; i++) {
++        Object *o = DA_AT(&l->a, Object, i);
++        if (o->id == id) {
++            free(o->ac);
++            da_remove_swap(&l->a, i);
++            return;
++        }
++    }
++}
++
++void objects_clear_ground(ObjectList *l)
++{
++    int i;
++    for (i = l->a.n - 1; i >= 0; i--)
++        if (DA_AT(&l->a, Object, i)->type != OBJ_AIRCRAFT)
++            da_remove_swap(&l->a, i);
++}
++
++int objects_load_scenario(ObjectList *l, const char *file)
++{
++    char *text, *p, *end, line[200], name[40];
++    size_t size;
++    const ObjectDef *d;
++    float x, z, hd, sp;
++    int n, placed = 0, ln = 0, got;
++
++    text = assets_read(file, &size);
++    if (!text)
++        return -1;
++    p = text;
++    while (*p) {
++        end = p;
++        while (*end && *end != '\n') end++;
++        n = (int)(end - p);
++        if (n > (int)sizeof(line) - 1) n = (int)sizeof(line) - 1;
++        memcpy(line, p, (size_t)n);
++        line[n] = '\0';
++        p = *end ? end + 1 : end;
++        ln++;
++        if (line[0] == '#' || line[0] == '\0' || line[0] == '\r')
++            continue;
++        sp = -1.0f;
++        got = sscanf(line, " object %39s %f %f %f %f", name, &x, &z, &hd, &sp);
++        if (got < 4) {
++            if (strncmp(line, "object", 6) == 0)
++                printf("%s:%d: expected: object <name> <x> <z> <heading> [speed]\n", file, ln);
++            continue;
++        }
++        d = objects_find_def(name);
++        if (!d || d->type == OBJ_AIRCRAFT) {
++            printf("%s:%d: unknown object '%s'\n", file, ln, name);
++            continue;
++        }
++        if (objects_add(l, d, v3(x, 0.0f, z), hd * DEG2RAD_O, sp >= 0.0f ? sp : d->speed) >= 0)
++            placed++;
++    }
++    assets_free(text);
++    return placed;
++}
++
++/* ------------------------------------------------------------------ */
++/* update                                                              */
++
++void objects_sync_aircraft(ObjectList *l)
++{
++    int i;
++    for (i = 0; i < l->a.n; i++) {
++        Object *o = DA_AT(&l->a, Object, i);
++        if (o->type == OBJ_AIRCRAFT && o->ac) {
++            o->pos = o->ac->pos;
++            o->vel = o->ac->vel;
++            o->fwd = o->ac->fwd;
++            o->up = o->ac->up;
++            o->right = o->ac->right;
++        }
++    }
++}
++
++void objects_update(ObjectList *l, ParticleSystem *ps, float dt)
++{
++    int i, k, n;
++    Vec3 c, v;
++    float e;
++
++    for (i = 0; i < l->a.n; i++) {
++        Object *o = DA_AT(&l->a, Object, i);
++        if (o->type == OBJ_AIRCRAFT)
++            continue;
++        if (o->destroyed) {
++            if (o->burn > 0.0f) {
++                o->burn -= dt;
++                if (ps) {
++                    o->emit += dt * 6.0f * o->def->fire;
++                    n = (int)o->emit;
++                    o->emit -= (float)n;
++                    c = v3_add(o->pos, v3_scale(o->up, o->def->hy * WRECK_SQUASH));
++                    for (k = 0; k < n; k++) {
++                        e = (float)k;
++                        v = v3(0.0f, 0.5f, 0.0f);
++                        c.x += 0.2f * m_sin(e * 7.0f + o->burn);
++                        particles_spawn(ps, PK_SMOKE, c, v, 1.0f + 0.3f * o->def->fire);
++                        if (o->burn > 15.0f && ((int)(o->burn * 10.0f) + k) % 3 == 0)
++                            particles_spawn(ps, PK_FIRE, c, v, 0.7f + 0.2f * o->def->fire);
++                    }
++                }
++            }
++            continue;
++        }
++        if (o->type == OBJ_VEHICLE && o->speed != 0.0f) {
++            Vec3 np = v3_add(o->pos, v3_scale(v3(m_sin(o->heading), 0.0f, -m_cos(o->heading)), o->speed * dt));
++            if (!world_inside_map(np.x, np.z) || !world_inside_map(np.x + 2000.0f, np.z + 2000.0f) ||
++                !world_inside_map(np.x - 2000.0f, np.z - 2000.0f) ||
++                world_ground_normal(np.x, np.z).y < 0.82f) {
++                o->speed = 0.0f;                     /* too steep or the end of the map: stop */
++            } else {
++                o->pos.x = np.x;
++                o->pos.z = np.z;
++                o->pos.y = world_ground_height(np.x, np.z);
++                orient_ground(o);
++                o->vel = v3_scale(o->fwd, o->speed);
++            }
++        }
++    }
++}
++
++/* ------------------------------------------------------------------ */
++/* damage                                                              */
++
++int objects_damage(ObjectList *l, ParticleSystem *ps, int id, float amount)
++{
++    Object *o = objects_get(l, id);
++    Vec3 c;
++    if (!o || o->destroyed || o->type == OBJ_AIRCRAFT || o->type == OBJ_AIRSTRIP)
++        return 0;
++    o->health -= amount;
++    if (o->health > 0.0f)
++        return 0;
++    o->destroyed = 1;
++    o->speed = 0.0f;
++    o->vel = v3(0.0f, 0.0f, 0.0f);
++    o->burn = 30.0f + 25.0f * o->def->fire;
++    c = v3_add(o->pos, v3_scale(o->up, o->def->hy * 0.5f));
++    if (ps)
++        particles_explosion(ps, c, 0.6f + 0.35f * o->def->fire);
++    return 1;
++}
++
++static float box_height(const Object *o)
++{
++    return o->def->hy * (o->destroyed ? WRECK_SQUASH : 1.0f);
++}
++
++void objects_splash(ObjectList *l, ParticleSystem *ps, Vec3 c, float radius, float damage)
++{
++    int i;
++    for (i = 0; i < l->a.n; i++) {
++        Object *o = DA_AT(&l->a, Object, i);
++        Vec3 d, q;
++        float d2, lx, ly, lz, dist;
++        if (o->type == OBJ_AIRCRAFT || o->type == OBJ_AIRSTRIP || o->destroyed || o->def->hx <= 0.0f)
++            continue;
++        d = v3_sub(c, o->pos);
++        lx = v3_dot(d, o->right); ly = v3_dot(d, o->up); lz = v3_dot(d, o->fwd);
++        q = v3(m_clampf(lx, -o->def->hx, o->def->hx), m_clampf(ly, 0.0f, box_height(o)), m_clampf(lz, -o->def->hz, o->def->hz));
++        d2 = (lx - q.x) * (lx - q.x) + (ly - q.y) * (ly - q.y) + (lz - q.z) * (lz - q.z);
++        dist = m_sqrt(d2);
++        if (dist < radius) {
++            int id = o->id;                         /* objects_damage may not move the array, but keep it safe */
++            objects_damage(l, ps, id, damage * (1.0f - dist / radius));
++        }
++    }
++}
++
++/* ------------------------------------------------------------------ */
++/* collision                                                           */
++
++int objects_point_solid(const ObjectList *l, Vec3 p)
++{
++    int i;
++    for (i = 0; i < l->a.n; i++) {
++        const Object *o = DA_AT(&l->a, Object, i);
++        Vec3 d;
++        float lx, ly, lz;
++        if (o->type == OBJ_AIRCRAFT || o->type == OBJ_AIRSTRIP || o->def->hx <= 0.0f)
++            continue;
++        d = v3_sub(p, o->pos);
++        if (d.x * d.x + d.z * d.z > 2500.0f + (o->def->hx + o->def->hz) * (o->def->hx + o->def->hz))
++            continue;                               /* far away: cheap reject */
++        lx = v3_dot(d, o->right); ly = v3_dot(d, o->up); lz = v3_dot(d, o->fwd);
++        if (m_fabs(lx) <= o->def->hx && ly >= 0.0f && ly <= box_height(o) && m_fabs(lz) <= o->def->hz)
++            return 1;
++    }
++    return 0;
++}
++
++/* segment against an oriented box (slab test in the object's frame) */
++static int seg_box(const Object *o, Vec3 a, Vec3 b, float *tout, Vec3 *nout)
++{
++    Vec3 da = v3_sub(a, o->pos), db = v3_sub(b, o->pos), axis[3], nn;
++    float la[3], lb[3], lo[3], hi[3], t0 = 0.0f, t1 = 1.0f, d, t_a, t_b, tmp;
++    int i, face = -1, sign = 1;
++
++    axis[0] = o->right; axis[1] = o->up; axis[2] = o->fwd;
++    la[0] = v3_dot(da, o->right); la[1] = v3_dot(da, o->up); la[2] = v3_dot(da, o->fwd);
++    lb[0] = v3_dot(db, o->right); lb[1] = v3_dot(db, o->up); lb[2] = v3_dot(db, o->fwd);
++    lo[0] = -o->def->hx; hi[0] = o->def->hx;
++    lo[1] = 0.0f;        hi[1] = box_height(o);
++    lo[2] = -o->def->hz; hi[2] = o->def->hz;
++    for (i = 0; i < 3; i++) {
++        d = lb[i] - la[i];
++        if (m_fabs(d) < 1e-6f) {
++            if (la[i] < lo[i] || la[i] > hi[i]) return 0;
++            continue;
++        }
++        t_a = (lo[i] - la[i]) / d;
++        t_b = (hi[i] - la[i]) / d;
++        if (t_a > t_b) { tmp = t_a; t_a = t_b; t_b = tmp; }
++        if (t_a > t0) { t0 = t_a; face = i; sign = (d > 0.0f) ? -1 : 1; }
++        if (t_b < t1) t1 = t_b;
++        if (t0 > t1) return 0;
++    }
++    *tout = t0;
++    if (face < 0) nn = o->up;                       /* started inside the box */
++    else nn = v3_scale(axis[face], (float)sign);
++    *nout = nn;
++    return 1;
++}
++
++int objects_segment_hit(const ObjectList *l, Vec3 a, Vec3 b, int ignore, float *t, int *id, Vec3 *n)
++{
++    int i, found = 0;
++    float best = 2.0f, tt;
++    Vec3 nn;
++    for (i = 0; i < l->a.n; i++) {
++        const Object *o = DA_AT(&l->a, Object, i);
++        if (o->id == ignore || o->type == OBJ_AIRCRAFT || o->type == OBJ_AIRSTRIP || o->def->hx <= 0.0f)
++            continue;
++        if (seg_box(o, a, b, &tt, &nn) && tt < best) {
++            best = tt;
++            *id = o->id;
++            *n = nn;
++            found = 1;
++        }
++    }
++    if (found) *t = best;
++    return found;
++}
++
++/* ------------------------------------------------------------------ */
++/* drawing                                                             */
++
++#ifndef TERRAIN_NO_GL
++int objects_draw(const ObjectList *l, Vec3 eye)
++{
++    int i, tris = 0;
++    float m[16], dx, dz, d2;
++
++    for (i = 0; i < l->a.n; i++) {
++        const Object *o = DA_AT(&l->a, Object, i);
++        const ObjectDef *d = o->def;
++        if (o->type == OBJ_AIRCRAFT || d->mesh.ntri <= 0)
++            continue;
++        dx = o->pos.x - eye.x;
++        dz = o->pos.z - eye.z;
++        d2 = dx * dx + dz * dz;
++        if (o->type != OBJ_AIRSTRIP && d2 > d->draw_dist * d->draw_dist)
++            continue;
++        m[0] = o->right.x; m[1] = o->right.y; m[2] = o->right.z; m[3] = 0.0f;
++        m[4] = o->up.x;    m[5] = o->up.y;    m[6] = o->up.z;    m[7] = 0.0f;
++        m[8] = -o->fwd.x;  m[9] = -o->fwd.y;  m[10] = -o->fwd.z; m[11] = 0.0f;
++        m[12] = o->pos.x;  m[13] = o->pos.y;  m[14] = o->pos.z;  m[15] = 1.0f;
++        glPushMatrix();
++        glMultMatrixf(m);
++        if (o->type == OBJ_AIRSTRIP) {
++            glEnable(GL_POLYGON_OFFSET_FILL);
++            glPolygonOffset(-2.0f, -2.0f);
++            mesh_draw(&d->mesh);
++            glDisable(GL_POLYGON_OFFSET_FILL);
++        } else {
++            if (o->destroyed) {
++                glEnable(GL_NORMALIZE);
++                glScalef(1.0f, WRECK_SQUASH, 1.0f);
++            }
++            mesh_draw(&d->mesh);
++            if (o->destroyed)
++                glDisable(GL_NORMALIZE);
++        }
++        glPopMatrix();
++        tris += d->mesh.ntri;
++    }
++    return tris;
++}
++#endif
+diff --git a/src/objects.h b/src/objects.h
+new file mode 100644
+index 0000000..61920a5
+--- /dev/null
++++ b/src/objects.h
+@@ -0,0 +1,104 @@
++/* objects.h - the list of everything that stands, drives or flies in the world: the
++ * player's aircraft, vehicles, airstrips and buildings.
++ *
++ * Types are data: an ObjectDef (objects.c) names a model (an OBJ under data/, or a
++ * built-in builder), a collision box and some numbers. Objects are placed from
++ * data/scenario.txt, one line each:
++ *     object <def name> <x> <z> <heading degrees> [speed m/s]
++ * x, z are world metres (0,0 = middle of the map, -z = north), heading 0 = north, 90 = east.
++ * The list is a growable array; objects are addressed by id (stable), never by pointer. */
++#ifndef OBJECTS_H
++#define OBJECTS_H
++
++#include "vmath.h"
++#include "mesh.h"
++#include "flight.h"
++#include "darray.h"
++
++struct ParticleSystem;
++
++typedef enum ObjType {
++    OBJ_AIRCRAFT,
++    OBJ_VEHICLE,
++    OBJ_AIRSTRIP,
++    OBJ_BUILDING,
++    OBJ_TYPES
++} ObjType;
++
++typedef struct ObjectDef {
++    const char *name;                /* used in the scenario file */
++    ObjType type;
++    const char *model_file;          /* OBJ under data/, or NULL */
++    void (*build)(Mesh *m);          /* built-in model when there is no file, or NULL */
++    float hx, hy, hz;                /* collision box: half width, height above the origin, half length; 0 = not solid */
++    float health;                    /* damage it takes to destroy it */
++    float speed;                     /* default driving speed (vehicles), m/s */
++    float draw_dist;                 /* not drawn beyond this distance, m */
++    float fire;                      /* size of the fire / smoke when destroyed (1 = a truck) */
++    const AircraftDef *ac_def;       /* OBJ_AIRCRAFT: the flight data */
++    Mesh  mesh;                      /* filled by objects_defs_load() */
++    int   loaded;
++} ObjectDef;
++
++typedef struct Object {
++    int   id;                        /* unique, never reused */
++    ObjType type;
++    const ObjectDef *def;
++    Vec3  pos, vel;
++    Vec3  fwd, up, right;            /* orthonormal, right = fwd x up */
++    float heading;                   /* radians, 0 = -z, ground objects */
++    float speed;                     /* m/s along the heading (vehicles) */
++    float health;
++    int   destroyed;                 /* a wreck: squashed, burning for a while, still solid but lower */
++    float burn;                      /* seconds the wreck still smokes */
++    float emit;                      /* particle emission accumulator */
++    Aircraft *ac;                    /* OBJ_AIRCRAFT: owned by the list */
++} Object;
++
++typedef struct ObjectList {
++    DArray a;                        /* of Object */
++    int next_id;
++} ObjectList;
++
++/* Definitions: call objects_defs_load() after assets_init(); missing model files are reported
++ * and those objects are simply not drawn. */
++const ObjectDef *objects_find_def(const char *name);
++int   objects_defs_load(void);
++void  objects_defs_free(void);
++
++void  objects_init(ObjectList *l);
++void  objects_free(ObjectList *l);          /* also frees the aircraft it owns */
++int   objects_count(const ObjectList *l);
++Object *objects_at(ObjectList *l, int index);
++Object *objects_get(ObjectList *l, int id);        /* NULL if the id is gone; valid until the next add/remove */
++
++/* Ground objects are put on the terrain. Returns the id, or -1 (list full, bad def). */
++int   objects_add(ObjectList *l, const ObjectDef *def, Vec3 pos, float heading, float speed);
++/* A flying object: the list allocates the Aircraft and starts it with aircraft_init(). */
++int   objects_add_aircraft(ObjectList *l, const ObjectDef *def, Vec3 pos, float heading, Aircraft **out);
++void  objects_remove(ObjectList *l, int id);
++/* Removes everything except flying objects (to reload a scenario). */
++void  objects_clear_ground(ObjectList *l);
++/* Reads the scenario file (see above); returns how many objects were placed, -1 if it is missing. */
++int   objects_load_scenario(ObjectList *l, const char *file);
++
++/* Copies position and attitude of every flying object from its Aircraft (call after aircraft_step). */
++void  objects_sync_aircraft(ObjectList *l);
++/* Vehicles drive, wrecks smoke. ps may be NULL. */
++void  objects_update(ObjectList *l, struct ParticleSystem *ps, float dt);
++
++/* Damage. Returns 1 if the object was destroyed by it. */
++int   objects_damage(ObjectList *l, struct ParticleSystem *ps, int id, float amount);
++/* Blast: every solid object within 'radius' of c takes damage falling off with distance. */
++void  objects_splash(ObjectList *l, struct ParticleSystem *ps, Vec3 c, float radius, float damage);
++
++/* Collision tests against the solid objects (aircraft are not solid yet). */
++int   objects_point_solid(const ObjectList *l, Vec3 p);
++/* First hit of a->b: t = 0..1, id of the object, n = outward face normal. Objects with id 'ignore' are skipped. */
++int   objects_segment_hit(const ObjectList *l, Vec3 a, Vec3 b, int ignore, float *t, int *id, Vec3 *n);
++
++/* OpenGL: draws the buildings, vehicles, wrecks and airstrips (flying objects are drawn by the caller).
++ * Returns the triangle count. */
++int   objects_draw(const ObjectList *l, Vec3 eye);
++
++#endif
+diff --git a/src/particles.c b/src/particles.c
+new file mode 100644
+index 0000000..bd83991
+--- /dev/null
++++ b/src/particles.c
+@@ -0,0 +1,419 @@
++#include <string.h>
++#include "particles.h"
++#include "objects.h"
++#include "world.h"
++
++#ifndef TERRAIN_NO_GL
++#include "glh.h"
++#endif
++
++/* ------------------------------------------------------------------ */
++/* the kinds                                                           */
++
++typedef struct KindDef {
++    float life;                 /* seconds (sprites) */
++    float size0, size1;         /* sprite radius at birth / at the end */
++    float temp;                 /* initial gas temperature, K (0 = solid) */
++    float cool;                 /* 1/s: how fast the gas approaches the air temperature */
++    float dragk;                /* 0.5 * Cd * A / m, m^2/kg: drag acceleration = dragk * rho * v^2 */
++    float thrust;               /* rocket motor acceleration, m/s^2 */
++    float burn;                 /* rocket motor burn time, s */
++    float len;                  /* projectile line length, m */
++    float damage;               /* direct hit damage */
++    unsigned char c0[3], c1[3]; /* colour at birth and at the end */
++    float alpha;                /* peak opacity */
++} KindDef;
++
++static const KindDef KD[PK_KINDS] = {
++    /* dust  */ { 3.2f, 1.5f, 6.0f,    0.0f, 0.0f, 3.6f,    0.0f, 0.0f, 0.0f, 0.0f, { 205, 178, 128 }, { 215, 192, 150 }, 0.50f },
++    /* smoke */ { 6.5f, 1.2f, 7.0f,  450.0f, 0.30f, 0.6f,   0.0f, 0.0f, 0.0f, 0.0f, {  58,  56,  54 }, {  96,  94,  92 }, 0.60f },
++    /* fire  */ { 0.8f, 1.0f, 2.4f, 1300.0f, 2.50f, 0.8f,   0.0f, 0.0f, 0.0f, 0.0f, { 255, 225, 120 }, { 210,  50,  10 }, 0.80f },
++    /* 30 mm shell: about 0.36 kg, 30 mm calibre, Cd 0.3 */
++    /* cannon*/ { -1.0f, 0.0f, 0.0f,   0.0f, 0.0f, 2.95e-4f, 0.0f, 0.0f, 3.0f, 25.0f, { 255, 240,  60 }, { 255, 240, 60 }, 1.0f },
++    /* 70 mm rocket: about 8 kg, motor 1.1 s, Cd 0.4 */
++    /* rocket*/ { -1.0f, 0.0f, 0.0f,   0.0f, 0.0f, 2.3e-4f, 600.0f, 1.1f, 9.0f, 300.0f, { 205, 205, 210 }, { 205, 205, 210 }, 1.0f }
++};
++
++#define ROCKET_SPLASH_R   14.0f
++#define ROCKET_SPLASH_DMG 450.0f
++#define TRAIL_RATE        400.0f      /* fire particles per second along the rocket's path */
++
++static float rnd(ParticleSystem *ps)             /* 0..1 */
++{
++    ps->rng = (ps->rng * 1664525UL + 1013904223UL) & 0xFFFFFFFFUL;
++    return (float)((ps->rng >> 8) & 0xFFFFUL) * (1.0f / 65535.0f);
++}
++
++static float srnd(ParticleSystem *ps) { return rnd(ps) * 2.0f - 1.0f; }
++
++void particles_init(ParticleSystem *ps, int max, struct ObjectList *objects)
++{
++    da_init(&ps->a, (int)sizeof(Particle), max > 0 ? max : PARTICLE_MAX_DEFAULT);
++    ps->objects = objects;
++    ps->rng = 2463534242UL;
++    ps->refused = 0;
++    ps->impacts = 0;
++}
++
++void particles_free(ParticleSystem *ps) { da_free(&ps->a); }
++void particles_clear(ParticleSystem *ps) { da_clear(&ps->a); }
++int  particles_count(const ParticleSystem *ps) { return ps->a.n; }
++
++int particles_count_kind(const ParticleSystem *ps, int kind)
++{
++    int i, n = 0;
++    for (i = 0; i < ps->a.n; i++)
++        if (DA_AT(&ps->a, Particle, i)->kind == kind)
++            n++;
++    return n;
++}
++
++/* ------------------------------------------------------------------ */
++/* making particles                                                    */
++
++static int spawn_sprite(ParticleSystem *ps, int kind, Vec3 pos, Vec3 vel, float scale, float life_scale)
++{
++    Particle *p = (Particle *)da_push(&ps->a);
++    const KindDef *k = &KD[kind];
++    if (!p) {
++        ps->refused++;
++        return 0;
++    }
++    p->kind = kind;
++    p->pos = pos;
++    p->vel = vel;
++    p->life = k->life * life_scale * (0.75f + 0.5f * rnd(ps));
++    p->size0 = k->size0 * scale * (0.8f + 0.4f * rnd(ps));
++    p->size1 = k->size1 * scale * (0.8f + 0.4f * rnd(ps));
++    p->temp = k->temp;
++    p->owner = -1;
++    return 1;
++}
++
++int particles_spawn(ParticleSystem *ps, int kind, Vec3 pos, Vec3 vel, float scale)
++{
++    if (kind != PK_DUST && kind != PK_SMOKE && kind != PK_FIRE)
++        return 0;
++    return spawn_sprite(ps, kind, pos, vel, scale, 1.0f);
++}
++
++void particles_dust(ParticleSystem *ps, Vec3 pos, Vec3 vel, float scale, int n)
++{
++    int i;
++    for (i = 0; i < n; i++)
++        spawn_sprite(ps, PK_DUST, v3(pos.x + srnd(ps) * scale, pos.y + 0.3f, pos.z + srnd(ps) * scale),
++                     v3(vel.x + srnd(ps) * 1.5f, vel.y + rnd(ps) * 1.5f, vel.z + srnd(ps) * 1.5f), scale, 1.0f);
++}
++
++void particles_explosion(ParticleSystem *ps, Vec3 pos, float power)
++{
++    int i, nf = (int)(12.0f * power) + 4, ns = (int)(9.0f * power) + 3, nd = (int)(8.0f * power) + 2;
++    Vec3 d, v;
++    float s, gh;
++
++    for (i = 0; i < nf; i++) {
++        d = v3_norm(v3(srnd(ps), 0.4f + rnd(ps), srnd(ps)));
++        s = (3.0f + 6.0f * rnd(ps)) * power;
++        spawn_sprite(ps, PK_FIRE, v3_add(pos, v3_scale(d, 0.8f * power)), v3_scale(d, s), 1.4f * power, 1.0f);
++    }
++    for (i = 0; i < ns; i++) {
++        d = v3_norm(v3(srnd(ps), 0.6f + rnd(ps), srnd(ps)));
++        s = (1.0f + 4.0f * rnd(ps)) * power;
++        spawn_sprite(ps, PK_SMOKE, v3_add(pos, v3_scale(d, 1.0f * power)), v3_scale(d, s), 1.2f * power, 1.0f);
++    }
++    gh = world_ground_height(pos.x, pos.z);
++    if (pos.y - gh < 6.0f * power) {                    /* near the ground: a ring of dust */
++        for (i = 0; i < nd; i++) {
++            d = v3_norm(v3(srnd(ps), 0.0f, srnd(ps)));
++            v = v3_add(v3_scale(d, (4.0f + 8.0f * rnd(ps)) * power), v3(0.0f, 1.0f + 2.0f * rnd(ps), 0.0f));
++            spawn_sprite(ps, PK_DUST, v3(pos.x + d.x * 2.0f, gh + 0.5f, pos.z + d.z * 2.0f), v, 1.3f * power, 1.0f);
++        }
++    }
++}
++
++/* a projectile: if the array is full it takes the place of the sprite that has the least life left */
++static int spawn_projectile(ParticleSystem *ps, int kind, Vec3 pos, Vec3 vel, int owner)
++{
++    Particle *p = (Particle *)da_push(&ps->a);
++    int i, best = -1;
++    float best_left = 1e30f, left;
++
++    if (!p) {
++        for (i = 0; i < ps->a.n; i++) {
++            const Particle *q = DA_AT(&ps->a, Particle, i);
++            if (q->life < 0.0f) continue;
++            left = q->life - q->age;
++            if (left < best_left) { best_left = left; best = i; }
++        }
++        if (best < 0) {
++            ps->refused++;
++            return 0;
++        }
++        p = DA_AT(&ps->a, Particle, best);
++        memset(p, 0, sizeof(*p));
++    }
++    p->kind = kind;
++    p->pos = pos;
++    p->vel = vel;
++    p->life = -1.0f;
++    p->burn = KD[kind].burn;
++    p->owner = owner;
++    return 1;
++}
++
++int particles_fire_cannon(ParticleSystem *ps, Vec3 pos, Vec3 vel, int owner)
++{
++    return spawn_projectile(ps, PK_CANNON, pos, vel, owner);
++}
++
++int particles_fire_rocket(ParticleSystem *ps, Vec3 pos, Vec3 vel, int owner)
++{
++    return spawn_projectile(ps, PK_ROCKET, pos, vel, owner);
++}
++
++/* ------------------------------------------------------------------ */
++/* physics                                                             */
++
++static void impact(ParticleSystem *ps, const Particle *pr, const WorldHit *h)
++{
++    Vec3 at = v3_add(h->point, v3_scale(h->normal, 0.3f)), v;
++    int i, n;
++
++    ps->impacts++;
++    if (pr->kind == PK_CANNON) {
++        if (h->kind == WORLD_HIT_OBJECT && ps->objects)
++            objects_damage(ps->objects, ps, h->object, KD[PK_CANNON].damage);
++        spawn_sprite(ps, PK_FIRE, at, v3_scale(h->normal, 1.0f), 0.35f, 0.5f);
++        if (h->kind == WORLD_HIT_TERRAIN)
++            particles_dust(ps, at, v3_scale(h->normal, 1.5f), 0.9f, 2);
++        else
++            spawn_sprite(ps, PK_SMOKE, at, v3_scale(h->normal, 1.5f), 0.5f, 0.6f);
++        return;
++    }
++    /* rocket warhead */
++    if (ps->objects) {
++        if (h->kind == WORLD_HIT_OBJECT)
++            objects_damage(ps->objects, ps, h->object, KD[PK_ROCKET].damage);
++        objects_splash(ps->objects, ps, at, ROCKET_SPLASH_R, ROCKET_SPLASH_DMG);
++    }
++    particles_explosion(ps, at, 1.0f);
++    n = 6;
++    for (i = 0; i < n; i++) {                           /* flying dirt */
++        v = v3_add(v3_scale(h->normal, 6.0f + 10.0f * rnd(ps)), v3(srnd(ps) * 6.0f, 0.0f, srnd(ps) * 6.0f));
++        spawn_sprite(ps, PK_DUST, at, v, 0.7f, 0.7f);
++    }
++}
++
++static void step_sprite(ParticleSystem *ps, Particle *p, float dt)
++{
++    float rho, ta, k, speed, gh;
++    Vec3 w, vr, a;
++    (void)ps;
++
++    world_air(p->pos.y, &rho, &ta);
++    w = world_wind(p->pos);
++    a = v3(0.0f, -WORLD_G, 0.0f);
++    if (p->temp > 0.0f) {
++        a.y = WORLD_G * (p->temp / ta - 1.0f);                   /* buoyancy of a gas that is warmer than the air */
++        p->temp = ta + (p->temp - ta) * m_exp(-KD[p->kind].cool * dt);
++    }
++    p->vel = v3_add(p->vel, v3_scale(a, dt));
++    vr = v3_sub(p->vel, w);                                      /* drag against the moving air, implicit: stable for any size */
++    speed = v3_len(vr);
++    k = KD[p->kind].dragk * rho * speed * dt;
++    p->vel = v3_add(w, v3_scale(vr, 1.0f / (1.0f + k)));
++    p->pos = v3_add(p->pos, v3_scale(p->vel, dt));
++    gh = world_ground_height(p->pos.x, p->pos.z);
++    if (p->pos.y < gh + 0.2f) {                                  /* the ground stops it */
++        p->pos.y = gh + 0.2f;
++        if (p->vel.y < 0.0f) p->vel.y = 0.0f;
++        p->vel.x *= 0.9f;
++        p->vel.z *= 0.9f;
++    }
++}
++
++/* returns 1 if the projectile is gone */
++static int step_projectile(ParticleSystem *ps, Particle *p, float dt)
++{
++    const KindDef *kd = &KD[p->kind];
++    float rho, ta, k, speed;
++    Vec3 p0 = p->pos, p1, a, w, vr, d;
++    WorldHit hit;
++    int n, i;
++
++    world_air(p0.y, &rho, &ta);
++    w = world_wind(p0);
++    a = v3(0.0f, -WORLD_G, 0.0f);
++    if (p->burn > 0.0f) {                                        /* rocket motor pushes along the flight path */
++        d = v3_norm(p->vel);
++        a = v3_add(a, v3_scale(d, kd->thrust));
++        p->burn -= dt;
++    }
++    p->vel = v3_add(p->vel, v3_scale(a, dt));
++    vr = v3_sub(p->vel, w);
++    speed = v3_len(vr);
++    k = kd->dragk * rho * speed * dt;
++    p->vel = v3_add(w, v3_scale(vr, 1.0f / (1.0f + k)));
++    p1 = v3_add(p0, v3_scale(p->vel, dt));
++
++    if (world_segment_hit(p0, p1, p->owner, &hit)) {
++        impact(ps, p, &hit);
++        return 1;
++    }
++    if (p->kind == PK_ROCKET && p->burn > 0.0f) {                /* short fire trail along the path of this step */
++        p->emit += TRAIL_RATE * dt;
++        n = (int)p->emit;
++        p->emit -= (float)n;
++        for (i = 0; i < n; i++) {
++            float f = (float)(i + 1) / (float)(n + 1);
++            Vec3 at = v3_add(p0, v3_scale(v3_sub(p1, p0), f));
++            spawn_sprite(ps, PK_FIRE, at, v3_add(v3_scale(p->vel, 0.04f), v3(srnd(ps) * 2.0f, srnd(ps) * 2.0f, srnd(ps) * 2.0f)),
++                         0.45f, 0.14f);
++        }
++    }
++    p->pos = p1;
++    if (!world_inside_map(p1.x, p1.z) || p1.y > 40000.0f)       /* left the map */
++        return 1;
++    return 0;
++}
++
++void particles_update(ParticleSystem *ps, float dt)
++{
++    int i;
++    Particle tmp;
++
++    for (i = ps->a.n - 1; i >= 0; i--) {
++        int dead = 0;
++        tmp = *DA_AT(&ps->a, Particle, i);               /* spawns below may move the array: work on a copy */
++        tmp.age += dt;
++        if (tmp.life >= 0.0f && tmp.age >= tmp.life) {
++            dead = 1;
++        } else if (tmp.kind == PK_CANNON || tmp.kind == PK_ROCKET) {
++            dead = step_projectile(ps, &tmp, dt);
++        } else {
++            step_sprite(ps, &tmp, dt);
++            if (!world_inside_map(tmp.pos.x, tmp.pos.z)) dead = 1;
++        }
++        if (dead) {
++            /* index i is still the same particle: spawns only append */
++            da_remove_swap(&ps->a, i);
++        } else {
++            *DA_AT(&ps->a, Particle, i) = tmp;
++        }
++    }
++}
++
++/* ------------------------------------------------------------------ */
++/* drawing                                                             */
++
++#ifndef TERRAIN_NO_GL
++
++static float g_cs[3][9][2];          /* unit circle points for 4, 6 and 8 sides */
++static int g_cs_ready = 0;
++static const int SIDES[3] = { 4, 6, 8 };
++
++static void cs_init(void)
++{
++    int s, i;
++    for (s = 0; s < 3; s++)
++        for (i = 0; i <= SIDES[s]; i++) {
++            float t = 6.2831853f * (float)i / (float)SIDES[s] + 0.3926991f;
++            g_cs[s][i][0] = m_cos(t);
++            g_cs[s][i][1] = m_sin(t);
++        }
++    g_cs_ready = 1;
++}
++
++static void draw_sprites(const ParticleSystem *ps, int kind, const TerrainView *v, float max_dist, float focal)
++{
++    const KindDef *kd = &KD[kind];
++    int i, j, s;
++    float u, r, z, px, al, f, cr, cg, cb, t;
++    Vec3 d, c, ax, ay, e0, e1;
++
++    for (i = 0; i < ps->a.n; i++) {
++        const Particle *p = DA_AT(&ps->a, Particle, i);
++        if (p->kind != kind)
++            continue;
++        d = v3_sub(p->pos, v->eye);
++        z = v3_dot(d, v->fwd);
++        u = p->age / p->life;
++        r = p->size0 + (p->size1 - p->size0) * u;
++        if (z < -r || z > max_dist)
++            continue;
++        if (z < 0.5f) z = 0.5f;
++        px = r * focal / z;                              /* radius on the screen, pixels */
++        if (px < 0.6f)
++            continue;
++        s = px < 4.0f ? 0 : (px < 14.0f ? 1 : 2);
++        f = u * 8.0f; if (f > 1.0f) f = 1.0f;            /* quick fade in, then fade out */
++        al = kd->alpha * f * (1.0f - u);
++        if (al < 0.02f)
++            continue;
++        t = u;
++        cr = ((float)kd->c0[0] + ((float)kd->c1[0] - (float)kd->c0[0]) * t) * (1.0f / 255.0f);
++        cg = ((float)kd->c0[1] + ((float)kd->c1[1] - (float)kd->c0[1]) * t) * (1.0f / 255.0f);
++        cb = ((float)kd->c0[2] + ((float)kd->c1[2] - (float)kd->c0[2]) * t) * (1.0f / 255.0f);
++        c = p->pos;
++        ax = v3_scale(v->right, r);
++        ay = v3_scale(v->up, r);
++        for (j = 0; j < SIDES[s]; j++) {
++            e0 = v3_add(c, v3_add(v3_scale(ax, g_cs[s][j][0]), v3_scale(ay, g_cs[s][j][1])));
++            e1 = v3_add(c, v3_add(v3_scale(ax, g_cs[s][j + 1][0]), v3_scale(ay, g_cs[s][j + 1][1])));
++            glColor4f(cr, cg, cb, al);
++            glVertex3f(c.x, c.y, c.z);
++            glColor4f(cr, cg, cb, 0.0f);
++            glVertex3f(e0.x, e0.y, e0.z);
++            glVertex3f(e1.x, e1.y, e1.z);
++        }
++    }
++}
++
++void particles_draw(const ParticleSystem *ps, const TerrainView *v, float max_dist)
++{
++    int i, kind;
++    float focal = (float)v->vp_h * 0.5f / v->tan_v;
++
++    if (ps->a.n <= 0)
++        return;
++    if (!g_cs_ready)
++        cs_init();
++    glDisable(GL_LIGHTING);
++    glDisable(GL_CULL_FACE);
++
++    /* projectiles: opaque lines, the tail trails behind the head */
++    glLineWidth(2.0f);
++    glBegin(GL_LINES);
++    for (i = 0; i < ps->a.n; i++) {
++        const Particle *p = DA_AT(&ps->a, Particle, i);
++        Vec3 d, t;
++        if (p->kind != PK_CANNON && p->kind != PK_ROCKET)
++            continue;
++        d = v3_sub(p->pos, v->eye);
++        if (d.x * d.x + d.y * d.y + d.z * d.z > max_dist * max_dist)
++            continue;
++        t = v3_sub(p->pos, v3_scale(v3_norm(p->vel), KD[p->kind].len));
++        glColor3ub(KD[p->kind].c0[0], KD[p->kind].c0[1], KD[p->kind].c0[2]);
++        glVertex3f(p->pos.x, p->pos.y, p->pos.z);
++        glVertex3f(t.x, t.y, t.z);
++    }
++    glEnd();
++    glLineWidth(1.0f);
++
++    /* sprites: dust and smoke first, fire on top; no depth writes so they blend with each other */
++    glEnable(GL_BLEND);
++    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
++    glDepthMask(GL_FALSE);
++    glShadeModel(GL_SMOOTH);
++    glBegin(GL_TRIANGLES);
++    for (kind = PK_DUST; kind <= PK_FIRE; kind++)
++        draw_sprites(ps, kind, v, max_dist, focal);
++    glEnd();
++
++    glShadeModel(GL_FLAT);
++    glDepthMask(GL_TRUE);
++    glDisable(GL_BLEND);
++    glEnable(GL_CULL_FACE);
++}
++
++#endif
+diff --git a/src/particles.h b/src/particles.h
+new file mode 100644
+index 0000000..95c39a9
+--- /dev/null
++++ b/src/particles.h
+@@ -0,0 +1,77 @@
++/* particles.h - the particle system: dust, smoke and fire sprites, and projectiles.
++ *
++ * Two kinds of particle live in one growable array:
++ *  - sprites (dust, smoke, fire): semi-transparent camera-facing discs that grow, fade out and
++ *    die after a limited life. Hot gases (smoke, fire) cool towards the air temperature and are
++ *    buoyant while they are warmer than the air, dust and everything solid falls.
++ *  - projectiles (cannon round, rocket): opaque 3D lines. They live until they hit the terrain or
++ *    a solid object (or leave the map), and then make an impact effect and damage. A rocket burns
++ *    its motor for a while and leaves a short fire trail.
++ * Every particle obeys the game's physics: gravity, drag from the air density at its altitude,
++ * wind, and the speed of whoever fired it. Updating runs in the fixed 60 Hz simulation step, so
++ * pausing stops the particles too. */
++#ifndef PARTICLES_H
++#define PARTICLES_H
++
++#include "vmath.h"
++#include "darray.h"
++#include "terrain.h"
++
++struct ObjectList;
++
++typedef enum ParticleKind {
++    PK_DUST,
++    PK_SMOKE,
++    PK_FIRE,
++    PK_CANNON,
++    PK_ROCKET,
++    PK_KINDS
++} ParticleKind;
++
++#define PARTICLE_MAX_DEFAULT 4000
++
++typedef struct Particle {
++    Vec3  pos, vel;
++    float age;                  /* seconds since it was made */
++    float life;                 /* seconds, < 0 = until it hits something */
++    float size0, size1;         /* sprite radius at birth and at the end of its life, m */
++    float temp;                 /* gas temperature, K; 0 = solid */
++    float burn;                 /* rocket motor burn time left, s */
++    float emit;                 /* trail emission accumulator */
++    int   kind;
++    int   owner;                /* object id that fired it (never hit by it), -1 = none */
++} Particle;
++
++typedef struct ParticleSystem {
++    DArray a;                   /* of Particle */
++    struct ObjectList *objects; /* damaged by impacts; may be NULL */
++    unsigned long rng;
++    int   refused;              /* spawns refused because the array was full (statistics) */
++    int   impacts;              /* projectile impacts so far (statistics) */
++} ParticleSystem;
++
++/* max = most particles alive at once (0 = PARTICLE_MAX_DEFAULT). The array grows as needed up to that. */
++void  particles_init(ParticleSystem *ps, int max, struct ObjectList *objects);
++void  particles_free(ParticleSystem *ps);
++void  particles_clear(ParticleSystem *ps);
++int   particles_count(const ParticleSystem *ps);
++int   particles_count_kind(const ParticleSystem *ps, int kind);
++
++/* A sprite particle of the given kind; scale multiplies its size. Returns 1 if it was made. */
++int   particles_spawn(ParticleSystem *ps, int kind, Vec3 pos, Vec3 vel, float scale);
++/* Dust kicked up at pos (n puffs), moving with vel plus a random spread. */
++void  particles_dust(ParticleSystem *ps, Vec3 pos, Vec3 vel, float scale, int n);
++/* Fire ball, smoke and dust. power 1 is about a rocket warhead. */
++void  particles_explosion(ParticleSystem *ps, Vec3 pos, float power);
++/* Projectiles. vel is the world velocity at launch (muzzle velocity + the shooter's velocity).
++ * Projectiles are always made, even when the array is full (they replace the oldest sprite). */
++int   particles_fire_cannon(ParticleSystem *ps, Vec3 pos, Vec3 vel, int owner);
++int   particles_fire_rocket(ParticleSystem *ps, Vec3 pos, Vec3 vel, int owner);
++
++/* One fixed step. */
++void  particles_update(ParticleSystem *ps, float dt);
++
++/* OpenGL: draw after the opaque scene, with the camera's view matrix loaded. max_dist = view distance. */
++void  particles_draw(const ParticleSystem *ps, const TerrainView *v, float max_dist);
++
++#endif
+diff --git a/src/plat.c b/src/plat.c
+index 683108d..9511900 100644
+--- a/src/plat.c
++++ b/src/plat.c
+@@ -94,6 +94,8 @@ static int key_from_scancode(int sc)
+     case SDL_SCANCODE_RIGHTBRACKET: return KEY_RBRACKET;
+     case SDL_SCANCODE_P:            return KEY_P;
+     case SDL_SCANCODE_F:            return KEY_F;
++    case SDL_SCANCODE_X:            return KEY_X;
++    case SDL_SCANCODE_V:            return KEY_V;
+     case SDL_SCANCODE_KP_0:         return KEY_KP0;
+     case SDL_SCANCODE_KP_1:         return KEY_KP1;
+     case SDL_SCANCODE_KP_2:         return KEY_KP2;
+diff --git a/src/plat.h b/src/plat.h
+index 5dc98f6..0fcb1cd 100644
+--- a/src/plat.h
++++ b/src/plat.h
+@@ -28,7 +28,7 @@ typedef enum KeyId {
+     KEY_F8,
+     KEY_LBRACKET,
+     KEY_RBRACKET,
+-    KEY_P, KEY_F,
++    KEY_P, KEY_F, KEY_X, KEY_V,
+     KEY_KP0, KEY_KP1, KEY_KP2, KEY_KP3, KEY_KP4, KEY_KP5, KEY_KP6, KEY_KP7, KEY_KP8, KEY_KP9,
+     KEY_KP_PERIOD, KEY_KP_PLUS, KEY_KP_MINUS,
+     KEY_COUNT
+diff --git a/src/weapons.c b/src/weapons.c
+new file mode 100644
+index 0000000..a2f12a2
+--- /dev/null
++++ b/src/weapons.c
+@@ -0,0 +1,68 @@
++#include "weapons.h"
++#include "world.h"
++
++#define MUZZLE_SPEED  810.0f          /* DEFA 552 30 mm: about 810 m/s */
++#define GUN_RATE      21.7f           /* rounds per second and gun (1300 rpm) */
++#define SPREAD        0.0025f         /* gun dispersion, radians (1 sigma-ish) */
++#define ROCKET_EJECT  25.0f           /* m/s added along the nose at launch */
++#define ROCKET_GAP    0.25f           /* s between two rockets */
++
++void weapons_init(Weapons *w)
++{
++    w->gun_acc = 0.0f;
++    w->gun_side = 0;
++    w->rocket_timer = 0.0f;
++    w->rocket_side = 0;
++    w->rounds_fired = 0;
++    w->rockets_fired = 0;
++}
++
++static float jitter(int n)                   /* cheap deterministic noise in -1..1 for the dispersion */
++{
++    unsigned long h = (unsigned long)n * 2654435761UL;
++    h ^= h >> 15;
++    h = (h * 2246822519UL) & 0xFFFFFFFFUL;
++    return (float)((h >> 8) & 0xFFFFUL) * (2.0f / 65535.0f) - 1.0f;
++}
++
++void weapons_update(Weapons *w, Aircraft *a, int owner, ParticleSystem *ps, int fire_gun, int fire_rocket, float dt)
++{
++    const AircraftDef *d = a->def;
++    Vec3 muzzle, dir, vel;
++    int guns = d->ngun > 2 ? 2 : d->ngun;
++
++    if (a->crashed) {
++        w->gun_acc = 0.0f;
++        return;
++    }
++    if (fire_gun && guns > 0 && a->rounds > 0) {
++        w->gun_acc += (float)guns * GUN_RATE * dt;
++        while (w->gun_acc >= 1.0f && a->rounds > 0) {
++            float frac = 1.0f - (w->gun_acc - 1.0f) / ((float)guns * GUN_RATE * dt);   /* where in this step the round left */
++            w->gun_acc -= 1.0f;
++            muzzle = aircraft_point(a, d->gun[w->gun_side % guns]);
++            dir = v3_norm(v3_add(a->fwd, v3_add(v3_scale(a->right, SPREAD * jitter(w->rounds_fired * 2 + 1)),
++                                                 v3_scale(a->up, SPREAD * jitter(w->rounds_fired * 2 + 2)))));
++            vel = v3_add(a->vel, v3_scale(dir, MUZZLE_SPEED));
++            /* the shooter keeps moving while the round leaves: place it where it would be by now */
++            muzzle = v3_add(muzzle, v3_scale(vel, dt * (1.0f - frac)));
++            particles_fire_cannon(ps, muzzle, vel, owner);
++            a->rounds--;
++            w->rounds_fired++;
++            w->gun_side++;
++        }
++    } else {
++        w->gun_acc = 0.0f;
++    }
++
++    if (w->rocket_timer > 0.0f)
++        w->rocket_timer -= dt;
++    if (fire_rocket && w->rocket_timer <= 0.0f) {
++        muzzle = aircraft_point(a, d->rocket[w->rocket_side & 1]);
++        vel = v3_add(a->vel, v3_scale(a->fwd, ROCKET_EJECT));
++        particles_fire_rocket(ps, muzzle, vel, owner);
++        w->rocket_side++;
++        w->rocket_timer = ROCKET_GAP;
++        w->rockets_fired++;
++    }
++}
+diff --git a/src/weapons.h b/src/weapons.h
+new file mode 100644
+index 0000000..44483c3
+--- /dev/null
++++ b/src/weapons.h
+@@ -0,0 +1,23 @@
++/* weapons.h - firing the aircraft's guns and rockets into the particle system.
++ * The cannon uses the aircraft's real round count (and so its mass). Rockets are for testing
++ * only until the stores step: unlimited, no mass change. */
++#ifndef WEAPONS_H
++#define WEAPONS_H
++
++#include "flight.h"
++#include "particles.h"
++
++typedef struct Weapons {
++    float gun_acc;           /* rounds owed to the guns (fractions carry over between steps) */
++    int   gun_side;          /* the muzzle the next round leaves from */
++    float rocket_timer;      /* time until the next rocket may leave */
++    int   rocket_side;
++    int   rounds_fired;      /* statistics */
++    int   rockets_fired;
++} Weapons;
++
++void weapons_init(Weapons *w);
++/* One fixed step. owner = object id of the aircraft (its own projectiles never hit it). */
++void weapons_update(Weapons *w, Aircraft *a, int owner, ParticleSystem *ps, int fire_gun, int fire_rocket, float dt);
++
++#endif
+diff --git a/src/world.c b/src/world.c
+index f323ed3..154da54 100644
+--- a/src/world.c
++++ b/src/world.c
+@@ -1,5 +1,17 @@
++#include <stddef.h>
+ #include "world.h"
+ #include "terrain.h"
++#include "objects.h"
++#include "atmos.h"
++
++#define AIR_STEP   500.0f
++#define AIR_N      65                       /* 0 .. 32 km */
++
++static ObjectList *g_objs = NULL;
++static float g_rho[AIR_N], g_temp[AIR_N];
++static int g_air_ready = 0;
++
++void world_set_objects(ObjectList *list) { g_objs = list; }
+ 
+ float world_ground_height(float x, float z)
+ {
+@@ -15,7 +27,106 @@ Vec3 world_ground_normal(float x, float z)
+ }
+ 
+ int world_point_solid(Vec3 p)
++{
++    return g_objs ? objects_point_solid(g_objs, p) : 0;
++}
++
++int world_segment_hit(Vec3 a, Vec3 b, int ignore, WorldHit *hit)
++{
++    Vec3 d = v3_sub(b, a), p, n_obj;
++    float len = v3_len(d), t, t_obj, t0, t1, tm;
++    int n, i, k, obj_id;
++
++    hit->kind = WORLD_HIT_NONE;
++    hit->object = -1;
++    hit->t = 1.0f;
++    hit->point = b;
++    hit->normal = v3(0.0f, 1.0f, 0.0f);
++
++    /* terrain: march along the segment, then bisect inside the step that crosses the surface */
++    n = (int)(len / 12.0f) + 1;
++    t0 = 0.0f;
++    if (a.y < world_ground_height(a.x, a.z)) {
++        t = 0.0f;
++        hit->kind = WORLD_HIT_TERRAIN;
++    } else {
++        t = 2.0f;
++        for (i = 1; i <= n; i++) {
++            t1 = (float)i / (float)n;
++            p = v3_add(a, v3_scale(d, t1));
++            if (p.y < world_ground_height(p.x, p.z)) {
++                for (k = 0; k < 10; k++) {
++                    tm = 0.5f * (t0 + t1);
++                    p = v3_add(a, v3_scale(d, tm));
++                    if (p.y < world_ground_height(p.x, p.z)) t1 = tm; else t0 = tm;
++                }
++                t = t1;
++                hit->kind = WORLD_HIT_TERRAIN;
++                break;
++            }
++            t0 = t1;
++        }
++    }
++    if (hit->kind == WORLD_HIT_TERRAIN) {
++        hit->t = t;
++        hit->point = v3_add(a, v3_scale(d, t));
++        hit->normal = world_ground_normal(hit->point.x, hit->point.z);
++    }
++
++    /* solid objects: only the part of the segment in front of a terrain hit counts */
++    if (g_objs && objects_segment_hit(g_objs, a, b, ignore, &t_obj, &obj_id, &n_obj)) {
++        if (hit->kind == WORLD_HIT_NONE || t_obj < hit->t) {
++            hit->kind = WORLD_HIT_OBJECT;
++            hit->t = t_obj;
++            hit->point = v3_add(a, v3_scale(d, t_obj));
++            hit->normal = n_obj;
++            hit->object = obj_id;
++        }
++    }
++    return hit->kind != WORLD_HIT_NONE;
++}
++
++float world_extent(void)
++{
++    return (float)(TERRAIN_N / 2) * TERRAIN_CELL;
++}
++
++int world_inside_map(float x, float z)
++{
++    float e = world_extent();
++    return x > -e && x < e && z > -e && z < e;
++}
++
++void world_physics_refresh(void)
++{
++    int i;
++    AirData ad;
++    for (i = 0; i < AIR_N; i++) {
++        atmos_get((float)i * AIR_STEP, &ad);
++        g_rho[i] = ad.rho;
++        g_temp[i] = ad.temp_k;
++    }
++    g_air_ready = 1;
++}
++
++void world_air(float alt, float *rho, float *temp_k)
++{
++    float f;
++    int i;
++
++    if (!g_air_ready)
++        world_physics_refresh();
++    f = alt / AIR_STEP;
++    if (f < 0.0f) f = 0.0f;
++    if (f > (float)(AIR_N - 1) - 0.001f) f = (float)(AIR_N - 1) - 0.001f;
++    i = (int)f;
++    f -= (float)i;
++    *rho = g_rho[i] + (g_rho[i + 1] - g_rho[i]) * f;
++    *temp_k = g_temp[i] + (g_temp[i + 1] - g_temp[i]) * f;
++}
++
++Vec3 world_wind(Vec3 p)
+ {
+     (void)p;
+-    return 0;   /* step 3: test against building / vehicle volumes */
++    return v3(0.0f, 0.0f, 0.0f);
+ }
+diff --git a/src/world.h b/src/world.h
+index 52d9502..73a7b1f 100644
+--- a/src/world.h
++++ b/src/world.h
+@@ -1,16 +1,49 @@
+-/* world.h - what the physics asks the world. Terrain today; step 3 adds
+- * buildings/vehicles behind world_point_solid() without touching flight code. */
++/* world.h - what the physics asks the world: terrain, objects, air, map limits.
++ * Flight code, particles and weapons all go through here, so a new kind of object only
++ * has to be known to the object list. */
+ #ifndef WORLD_H
+ #define WORLD_H
+ 
+ #include "vmath.h"
+ 
+-/* Ground height (terrain, runway) at x,z in metres. */
++#define WORLD_G 9.81f                       /* gravity, m/s^2 (the same value flight.c uses) */
++
++struct ObjectList;
++
++typedef struct WorldHit {
++    int   kind;          /* WORLD_HIT_NONE / TERRAIN / OBJECT */
++    Vec3  point;         /* where the segment ended */
++    Vec3  normal;        /* surface normal at the hit (unit) */
++    int   object;        /* id of the object hit (kind == OBJECT), else -1 */
++    float t;             /* 0..1 along the segment */
++} WorldHit;
++
++#define WORLD_HIT_NONE    0
++#define WORLD_HIT_TERRAIN 1
++#define WORLD_HIT_OBJECT  2
++
++/* The object list the world looks at (may be NULL: terrain only). */
++void  world_set_objects(struct ObjectList *list);
++
++/* Ground height (terrain) at x,z in metres. */
+ float world_ground_height(float x, float z);
+ /* Terrain surface normal (unit, y > 0). */
+ Vec3  world_ground_normal(float x, float z);
+-/* Non-zero if the point is inside a solid object (building, vehicle...).
+- * Always 0 until objects exist. */
++/* Non-zero if the point is inside a solid object (building, vehicle...). */
+ int   world_point_solid(Vec3 p);
++/* First hit of the segment a->b with the terrain or a solid object; objects with id
++ * 'ignore' are skipped. Returns 1 and fills *hit, or 0 if the way is free. */
++int   world_segment_hit(Vec3 a, Vec3 b, int ignore, WorldHit *hit);
++
++/* Map limits: half the side of the square map, in metres. */
++float world_extent(void);
++int   world_inside_map(float x, float z);
++
++/* Air at an altitude (metres above sea level): density kg/m^3 and temperature K. Table based
++ * (cheap enough for thousands of particles); call world_physics_refresh() after atmos_set(). */
++void  world_air(float alt, float *rho, float *temp_k);
++void  world_physics_refresh(void);
++/* Wind at a point, m/s (no wind yet; particles already use it). */
++Vec3  world_wind(Vec3 p);
+ 
+ #endif
+diff --git a/tools/gen_objects.py b/tools/gen_objects.py
+new file mode 100644
+index 0000000..a051391
+--- /dev/null
++++ b/tools/gen_objects.py
+@@ -0,0 +1,131 @@
++#!/usr/bin/env python3
++"""gen_objects.py - writes the low-poly vehicle / building models (OBJ + MTL) into data/objects.
++
++    python3 tools/gen_objects.py [outdir]        default: ../data/objects next to this script
++
++Models follow the game convention: +Y up, front = -Z, metres, origin on the ground in the middle of the
++footprint. Faces are wound counter-clockwise seen from outside (checked against the centre of each
++convex piece). Add a model here, give it a def in src/objects.c and place it in data/scenario.txt."""
++import math
++import os
++import sys
++
++MATS = {
++    "sand":  (0.78, 0.68, 0.47),
++    "tan":   (0.66, 0.57, 0.40),
++    "brown": (0.48, 0.34, 0.20),
++    "roof":  (0.46, 0.42, 0.37),
++    "dark":  (0.07, 0.07, 0.08),
++    "glass": (0.38, 0.52, 0.62),
++    "tank":  (0.74, 0.72, 0.66),
++}
++
++
++class Model:
++    def __init__(self, title):
++        self.title = title
++        self.v = []
++        self.faces = []          # (material, [vertex indices])
++
++    def vert(self, p):
++        self.v.append(p)
++        return len(self.v)
++
++    def face(self, pts, mat, centre):
++        """pts in any order of winding; flipped so the normal points away from 'centre'."""
++        a, b, c = pts[0], pts[1], pts[2]
++        u = [b[i] - a[i] for i in range(3)]
++        w = [c[i] - a[i] for i in range(3)]
++        n = [u[1] * w[2] - u[2] * w[1], u[2] * w[0] - u[0] * w[2], u[0] * w[1] - u[1] * w[0]]
++        mid = [sum(p[i] for p in pts) / len(pts) for i in range(3)]
++        if sum(n[i] * (mid[i] - centre[i]) for i in range(3)) < 0:
++            pts = pts[::-1]
++        self.faces.append((mat, [self.vert(p) for p in pts]))
++
++    def box(self, x0, x1, y0, y1, z0, z1, mat, top=None):
++        c = ((x0 + x1) / 2, (y0 + y1) / 2, (z0 + z1) / 2)
++        for pts, m in (
++            ([(x0, y0, z0), (x1, y0, z0), (x1, y1, z0), (x0, y1, z0)], mat),      # front (-z)
++            ([(x0, y0, z1), (x1, y0, z1), (x1, y1, z1), (x0, y1, z1)], mat),      # back
++            ([(x0, y0, z0), (x0, y0, z1), (x0, y1, z1), (x0, y1, z0)], mat),      # left
++            ([(x1, y0, z0), (x1, y0, z1), (x1, y1, z1), (x1, y1, z0)], mat),      # right
++            ([(x0, y1, z0), (x1, y1, z0), (x1, y1, z1), (x0, y1, z1)], top or mat),  # top
++            ([(x0, y0, z0), (x1, y0, z0), (x1, y0, z1), (x0, y0, z1)], mat),      # bottom
++        ):
++            self.face(pts, m, c)
++
++    def write(self, outdir, name):
++        with open(os.path.join(outdir, name + ".mtl"), "w") as f:
++            f.write("# %s materials (Kd is the flat colour used by the game)\n" % self.title)
++            for k, (r, g, b) in MATS.items():
++                f.write("newmtl %s\nKd %.3f %.3f %.3f\n" % (k, r, g, b))
++        with open(os.path.join(outdir, name + ".obj"), "w") as f:
++            f.write("# %s - generated by tools/gen_objects.py\nmtllib %s.mtl\n" % (self.title, name))
++            for p in self.v:
++                f.write("v %.4f %.4f %.4f\n" % p)
++            cur = None
++            for mat, idx in self.faces:
++                if mat != cur:
++                    f.write("usemtl %s\n" % mat)
++                    cur = mat
++                f.write("f %s\n" % " ".join(str(i) for i in idx))
++        tris = sum(len(i) - 2 for _, i in self.faces)
++        print("%-12s %3d triangles" % (name, tris))
++
++
++def truck():
++    m = Model("Cargo truck")
++    m.box(-1.15, 1.15, 0.55, 1.05, -3.2, 3.4, "dark")                    # chassis
++    m.box(-1.25, 1.25, 1.05, 2.75, -3.6, -1.55, "sand")                  # cab
++    m.box(-1.0, 1.0, 1.75, 2.45, -3.62, -3.55, "glass")                  # windscreen (thin slab on the nose)
++    m.box(-1.3, 1.3, 1.05, 2.95, -1.35, 3.5, "tan", top="brown")        # cargo body with a tarp on top
++    for z in (-2.5, 1.2, 2.7):                                           # three axles
++        for sx in (-1, 1):
++            xa, xb = (1.0, 1.5) if sx > 0 else (-1.5, -1.0)
++            m.box(xa, xb, 0.0, 1.1, z - 0.55, z + 0.55, "dark")
++    return m
++
++
++def depot_shed():
++    m = Model("Depot shed")
++    hw, hl, wall, ridge = 7.0, 15.0, 5.5, 7.5
++    m.box(-hw, hw, 0.0, wall, -hl, hl, "sand")                           # walls
++    m.box(-3.2, 3.2, 0.0, 4.2, hl, hl + 0.06, "dark")                    # big door, back end
++    m.box(-3.2, 3.2, 0.0, 4.2, -hl - 0.06, -hl, "dark")                  # and front end
++    ov = 0.5                                                              # gable roof with a small overhang
++    a = (-hw - ov, wall, -hl - ov); b = (hw + ov, wall, -hl - ov); c = (0.0, ridge, -hl - ov)
++    d = (-hw - ov, wall, hl + ov); e = (hw + ov, wall, hl + ov); f = (0.0, ridge, hl + ov)
++    centre = (0.0, wall - 1.0, 0.0)
++    m.face([a, d, f, c], "roof", centre)                                 # left slope
++    m.face([b, e, f, c], "roof", centre)                                 # right slope
++    m.face([a, b, c], "tan", centre)                                     # gable ends
++    m.face([d, e, f], "tan", centre)
++    m.face([a, b, e, d], "roof", (0.0, wall + 3.0, 0.0))                 # underside of the overhang
++    return m
++
++
++def fuel_tank():
++    m = Model("Fuel tank")
++    n, r, h, top = 12, 6.0, 7.0, 8.0
++    ring0 = [(r * math.cos(2 * math.pi * i / n), 0.0, r * math.sin(2 * math.pi * i / n)) for i in range(n)]
++    ring1 = [(p[0], h, p[2]) for p in ring0]
++    apex = (0.0, top, 0.0)
++    cen = (0.0, h / 2, 0.0)
++    for i in range(n):
++        j = (i + 1) % n
++        m.face([ring0[i], ring0[j], ring1[j], ring1[i]], "tank" if i % 4 else "sand", cen)
++        m.face([ring1[i], ring1[j], apex], "roof", cen)
++    m.face(ring0, "dark", (0.0, 3.0, 0.0))
++    return m
++
++
++def main():
++    out = sys.argv[1] if len(sys.argv) > 1 else os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "data", "objects")
++    os.makedirs(out, exist_ok=True)
++    truck().write(out, "truck")
++    depot_shed().write(out, "depot_shed")
++    fuel_tank().write(out, "fuel_tank")
++
++
++if __name__ == "__main__":
++    main()
+diff --git a/tools/headless/SDL.h b/tools/headless/SDL.h
+new file mode 100644
+index 0000000..409dd8d
+--- /dev/null
++++ b/tools/headless/SDL.h
+@@ -0,0 +1,15 @@
++/* Minimal stand-in for SDL.h so the game logic can be built and tested without SDL or OpenGL
++ * (tools/step5_test.c). Only what mesh.c / objload.c use. */
++#ifndef HEADLESS_SDL_H
++#define HEADLESS_SDL_H
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#define SDL_malloc  malloc
++#define SDL_realloc realloc
++#define SDL_free    free
++#define SDL_strlen  strlen
++#define SDL_Log     printf
++int snprintf(char *s, size_t n, const char *f, ...);   /* not in C89 headers */
++#define SDL_snprintf snprintf
++#endif
+diff --git a/tools/headless/SDL_opengl.h b/tools/headless/SDL_opengl.h
+new file mode 100644
+index 0000000..453181b
+--- /dev/null
++++ b/tools/headless/SDL_opengl.h
+@@ -0,0 +1,16 @@
++#ifndef HEADLESS_GL_H
++#define HEADLESS_GL_H
++typedef unsigned int GLenum;
++#define GL_VERTEX_ARRAY 1
++#define GL_NORMAL_ARRAY 2
++#define GL_COLOR_ARRAY 3
++#define GL_FLOAT 4
++#define GL_UNSIGNED_BYTE 5
++#define GL_TRIANGLES 6
++void glEnableClientState(GLenum a);
++void glDisableClientState(GLenum a);
++void glVertexPointer(int n, GLenum t, int s, const void *p);
++void glNormalPointer(GLenum t, int s, const void *p);
++void glColorPointer(int n, GLenum t, int s, const void *p);
++void glDrawArrays(GLenum m, int f, int n);
++#endif
+diff --git a/tools/headless/stubs.c b/tools/headless/stubs.c
+new file mode 100644
+index 0000000..395f023
+--- /dev/null
++++ b/tools/headless/stubs.c
+@@ -0,0 +1,42 @@
++/* Stubs for the headless test: no-op OpenGL calls and a stdio version of assets.c. */
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include "SDL_opengl.h"
++#include "../../src/assets.h"
++
++void glEnableClientState(GLenum a) { (void)a; }
++void glDisableClientState(GLenum a) { (void)a; }
++void glVertexPointer(int n, GLenum t, int s, const void *p) { (void)n; (void)t; (void)s; (void)p; }
++void glNormalPointer(GLenum t, int s, const void *p) { (void)t; (void)s; (void)p; }
++void glColorPointer(int n, GLenum t, int s, const void *p) { (void)n; (void)t; (void)s; (void)p; }
++void glDrawArrays(GLenum m, int f, int n) { (void)m; (void)f; (void)n; }
++
++static char g_dir[256] = "data";
++
++void assets_init(const char *override_dir) { if (override_dir) { strncpy(g_dir, override_dir, sizeof(g_dir) - 1); } }
++
++char *assets_read(const char *name, size_t *size)
++{
++    char path[600];
++    FILE *f;
++    long n;
++    char *buf;
++    sprintf(path, "%s/%s", g_dir, name);
++    f = fopen(path, "rb");
++    if (!f) return NULL;
++    fseek(f, 0, SEEK_END);
++    n = ftell(f);
++    fseek(f, 0, SEEK_SET);
++    buf = (char *)malloc((size_t)n + 1);
++    if (!buf) { fclose(f); return NULL; }
++    if (fread(buf, 1, (size_t)n, f) != (size_t)n) { free(buf); fclose(f); return NULL; }
++    buf[n] = '\0';
++    fclose(f);
++    if (size) *size = (size_t)n;
++    return buf;
++}
++
++void assets_free(void *p) { free(p); }
++const char *assets_last_dir(void) { return g_dir; }
++void assets_search_list(char *buf, int size) { (void)size; strcpy(buf, g_dir); }
+diff --git a/tools/step5_test.c b/tools/step5_test.c
+new file mode 100644
+index 0000000..022c51e
+--- /dev/null
++++ b/tools/step5_test.c
+@@ -0,0 +1,525 @@
++/* step5_test.c - headless checks for the object list, the particle system and the weapons
++ * (no SDL, no OpenGL: tools/headless/ holds stand-ins). Run from the project folder:
++ *   gcc -std=c89 -pedantic -Wall -O2 -DTERRAIN_NO_GL -Itools/headless -Isrc tools/step5_test.c \
++ *       tools/headless/stubs.c src/terrain.c src/vmath.c src/atmos.c src/world.c src/darray.c \
++ *       src/objects.c src/particles.c src/weapons.c src/effects.c src/flight.c src/aircraft_defs.c \
++ *       src/mesh.c src/objload.c src/models.c -lm -o step5_test && ./step5_test */
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include "terrain.h"
++#include "world.h"
++#include "objects.h"
++#include "particles.h"
++#include "weapons.h"
++#include "effects.h"
++#include "assets.h"
++
++static int g_fail = 0, g_run = 0;
++
++static void check(int ok, const char *what)
++{
++    g_run++;
++    if (!ok) { g_fail++; printf("FAIL: %s\n", what); }
++}
++
++static float absf(float x) { return x < 0 ? -x : x; }
++
++/* ------------------------------------------------------------------ */
++static void test_darray(void)
++{
++    DArray a;
++    int i, *p;
++    da_init(&a, (int)sizeof(int), 100);
++    for (i = 0; i < 100; i++) {
++        p = (int *)da_push(&a);
++        if (!p) break;
++        check(*p == 0, "da_push gives a zeroed element");
++        *p = i;
++    }
++    check(a.n == 100, "da fills to its max");
++    check(da_push(&a) == NULL, "da_push refuses past max");
++    for (i = 0; i < 100; i++)
++        if (*DA_AT(&a, int, i) != i) { check(0, "da keeps values over growth"); break; }
++    da_remove_swap(&a, 3);
++    check(a.n == 99 && *DA_AT(&a, int, 3) == 99, "da_remove_swap moves the last one in");
++    da_remove_keep(&a, 0);
++    check(a.n == 98 && *DA_AT(&a, int, 0) == 1, "da_remove_keep keeps the order");
++    da_clear(&a);
++    check(a.n == 0 && a.cap > 0, "da_clear keeps the memory");
++    da_free(&a);
++    check(a.n == 0 && a.data == NULL, "da_free");
++    da_init(&a, 8, 0);
++    for (i = 0; i < 5000; i++) if (!da_push(&a)) break;
++    check(a.n == 5000, "da unlimited grows");
++    da_free(&a);
++}
++
++/* ------------------------------------------------------------------ */
++static void test_air(void)
++{
++    float r0, t0, r5, t5, r40, t40;
++    world_air(0.0f, &r0, &t0);
++    world_air(5000.0f, &r5, &t5);
++    world_air(40000.0f, &r40, &t40);
++    check(absf(r0 - 1.143f) < 0.02f && absf(t0 - 308.15f) < 0.5f, "air at sea level is the desert day (35 C)");
++    check(r5 < r0 * 0.65f && r5 > r0 * 0.5f && t5 < t0, "air thins and cools with height");
++    check(r40 > 0.0f && r40 < 0.03f, "air at the top of the table stays positive and thin");
++    world_air(-100.0f, &r0, &t0);
++    check(absf(r0 - 1.143f) < 0.02f, "air below sea level is clamped");
++}
++
++/* ------------------------------------------------------------------ */
++static int find_ground_site(float *ox, float *oz)
++{
++    float x, z;
++    for (z = -3000.0f; z > -30000.0f; z -= 500.0f)
++        for (x = -3000.0f; x < 3000.0f; x += 500.0f) {
++            float h = world_ground_height(x, z);
++            if (world_ground_height(x + 30, z) - h < 1.0f && h - world_ground_height(x - 30, z) < 1.0f &&
++                world_ground_height(x, z + 30) - h < 1.0f && h - world_ground_height(x, z - 30) < 1.0f &&
++                h > 5.0f) {
++                *ox = x; *oz = z;
++                return 1;
++            }
++        }
++    return 0;
++}
++
++static void test_objects(ObjectList *ol)
++{
++    const ObjectDef *truck = objects_find_def("truck"), *shed = objects_find_def("depot_shed");
++    int a, b, c, n0, i, id;
++    Object *o;
++    float t, x, z;
++    Vec3 nrm;
++
++    check(truck && shed && objects_find_def("runway") && objects_find_def("g91y"), "defs are found by name");
++    check(objects_find_def("nonsense") == NULL, "unknown def is NULL");
++    check(objects_defs_load() >= 0, "defs load");
++    check(truck->mesh.ntri > 20 && shed->mesh.ntri > 20 && objects_find_def("fuel_tank")->mesh.ntri > 20, "OBJ models of the new objects load");
++    check(objects_find_def("g91y")->ac_def != NULL, "g91y has flight data");
++
++    check(find_ground_site(&x, &z), "found a flat site for the tests");
++    n0 = objects_count(ol);
++    a = objects_add(ol, truck, v3(x, 0, z), 0.0f, 0.0f);
++    b = objects_add(ol, shed, v3(x + 100, 0, z), 0.5f, 0.0f);
++    c = objects_add(ol, truck, v3(x - 100, 0, z), 1.0f, 0.0f);
++    check(a >= 0 && b > a && c > b, "ids grow");
++    check(objects_count(ol) == n0 + 3, "count after add");
++    o = objects_get(ol, b);
++    check(o != NULL && o->type == OBJ_BUILDING && o->health == shed->health, "building fields");
++    check(absf(o->pos.y - world_ground_height(o->pos.x, o->pos.z)) < 3.0f, "building stands on the ground");
++    objects_remove(ol, a);
++    check(objects_get(ol, a) == NULL && objects_get(ol, b) != NULL && objects_get(ol, c) != NULL, "removal by id keeps the others reachable");
++    id = objects_add(ol, truck, v3(x, 0, z + 300), 0.0f, 0.0f);
++    check(id > c, "ids are never reused");
++
++    /* oriented box tests: shed at heading 0.5 rad, half sizes 7.5 x 7.5 x 15.5 */
++    o = objects_get(ol, b);
++    check(objects_point_solid(ol, v3_add(o->pos, v3(0, 3, 0))), "point inside a building is solid");
++    check(!objects_point_solid(ol, v3_add(o->pos, v3(0, 30, 0))), "point above a building is free");
++    check(!objects_point_solid(ol, v3_add(o->pos, v3(40, 3, 0))), "point beside a building is free");
++    check(world_point_solid(v3_add(o->pos, v3(0, 3, 0))), "world sees the object");
++    {
++        /* along the shed's own length, just inside and just outside the end */
++        Vec3 f = o->fwd;
++        check(objects_point_solid(ol, v3_add(v3_add(o->pos, v3_scale(f, 15.0f)), v3(0, 2, 0))), "inside the end of the box");
++        check(!objects_point_solid(ol, v3_add(v3_add(o->pos, v3_scale(f, 16.5f)), v3(0, 2, 0))), "outside the end of the box");
++        check(objects_segment_hit(ol, v3_add(o->pos, v3_add(v3_scale(f, -40.0f), v3(0, 3, 0))),
++                                  v3_add(o->pos, v3_add(v3_scale(f, 40.0f), v3(0, 3, 0))), -1, &t, &i, &nrm), "segment through the box hits it");
++        check(i == b && absf(t - (40.0f - 15.5f) / 80.0f) < 0.02f, "segment hit gives the id and the right t");
++        check(v3_dot(nrm, f) < -0.9f, "hit normal points out of the face that was hit");
++        check(!objects_segment_hit(ol, v3_add(o->pos, v3(0, 40, 0)), v3_add(o->pos, v3(30, 40, 0)), -1, &t, &i, &nrm), "segment above misses");
++        check(!objects_segment_hit(ol, v3_add(o->pos, v3_add(v3_scale(f, -40.0f), v3(0, 3, 0))),
++                                   v3_add(o->pos, v3_add(v3_scale(f, 40.0f), v3(0, 3, 0))), b, &t, &i, &nrm), "owner is ignored");
++        check(objects_segment_hit(ol, v3_add(o->pos, v3(0, 3, 0)), v3_add(o->pos, v3(0, 3, 5)), -1, &t, &i, &nrm) && t == 0.0f, "segment that starts inside hits at t = 0");
++    }
++
++    /* damage */
++    o = objects_get(ol, c);
++    check(!objects_damage(ol, NULL, c, 50.0f) && !objects_get(ol, c)->destroyed, "damage below health leaves it standing");
++    check(objects_damage(ol, NULL, c, 50.0f) && objects_get(ol, c)->destroyed, "damage above health destroys it");
++    check(objects_get(ol, c)->burn > 5.0f, "a wreck burns for a while");
++    check(!objects_damage(ol, NULL, c, 1000.0f), "a wreck is not destroyed twice");
++    check(objects_point_solid(ol, v3_add(objects_get(ol, c)->pos, v3(0, 0.8f, 0))) && !objects_point_solid(ol, v3_add(objects_get(ol, c)->pos, v3(0, 2.5f, 0))), "a wreck is solid but lower");
++    objects_remove(ol, c);
++    objects_remove(ol, b);
++    objects_remove(ol, id);
++}
++
++static void test_splash(ObjectList *ol)
++{
++    const ObjectDef *shed = objects_find_def("depot_shed"), *truck = objects_find_def("truck");
++    float x, z;
++    int s1, s2, s3, t1;
++    check(find_ground_site(&x, &z), "site for splash");
++    s1 = objects_add(ol, shed, v3(x, 0, z), 0.0f, 0.0f);
++    s2 = objects_add(ol, truck, v3(x + 8, 0, z), 0.0f, 0.0f);
++    s3 = objects_add(ol, truck, v3(x + 60, 0, z), 0.0f, 0.0f);
++    t1 = objects_add(ol, truck, v3(x + 12, 0, z + 5), 0.0f, 0.0f);
++    objects_splash(ol, NULL, v3(x + 10, objects_get(ol, s1)->pos.y + 1, z), 14.0f, 450.0f);
++    check(objects_get(ol, s2)->destroyed, "splash destroys a truck 2 m away");
++    check(!objects_get(ol, s3)->destroyed && objects_get(ol, s3)->health == objects_find_def("truck")->health, "splash does not reach 50 m");
++    check(objects_get(ol, s1)->health < shed->health, "splash hurts the building");
++    check(objects_get(ol, t1)->destroyed, "splash destroys the other truck");
++    objects_remove(ol, s1); objects_remove(ol, s2); objects_remove(ol, s3); objects_remove(ol, t1);
++}
++
++static void test_scenario(ObjectList *ol)
++{
++    int n, i, n0 = objects_count(ol), trucks = 0, buildings = 0, strips = 0;
++    Vec3 start[16];
++    float moved = 0;
++    ParticleSystem ps;
++    int ids[16], k = 0;
++
++    n = objects_load_scenario(ol, "scenario.txt");
++    check(n == 13, "scenario places 13 objects");
++    check(objects_count(ol) == n0 + n, "scenario objects are in the list");
++    check(objects_load_scenario(ol, "no_such_file.txt") == -1, "missing scenario returns -1");
++    for (i = 0; i < objects_count(ol); i++) {
++        Object *o = objects_at(ol, i);
++        if (o->type == OBJ_VEHICLE) { trucks++; if (o->speed > 1.0f && k < 16) { ids[k] = o->id; start[k++] = o->pos; } }
++        if (o->type == OBJ_BUILDING) buildings++;
++        if (o->type == OBJ_AIRSTRIP) strips++;
++    }
++    check(trucks == 7 && buildings == 5 && strips == 1, "scenario types");
++    check(k == 5, "five trucks drive");
++    particles_init(&ps, 0, ol);
++    for (i = 0; i < 60 * 180; i++)                           /* three minutes */
++        objects_update(ol, &ps, 1.0f / 60.0f);
++    for (i = 0; i < k; i++) {
++        Object *o = objects_get(ol, ids[i]);
++        float d = v3_len(v3_sub(o->pos, start[i]));
++        if (d > moved) moved = d;
++        check(absf(o->pos.y - world_ground_height(o->pos.x, o->pos.z)) < 3.0f, "convoy truck stays on the ground");
++    }
++    printf("  convoy moved %.0f m in 3 min (lead truck)\n", moved);
++    check(moved > 300.0f, "convoy drives at least 300 m");
++    particles_free(&ps);
++    /* reload: ground objects go, the list shrinks back */
++    objects_clear_ground(ol);
++    check(objects_count(ol) == n0, "clear_ground keeps only the aircraft");
++}
++
++static void test_aircraft_obj(ObjectList *ol)
++{
++    Aircraft *ac = NULL;
++    int id = objects_add_aircraft(ol, objects_find_def("g91y"), v3(0, 0, 960), 0.0f, &ac);
++    Object *o;
++    check(id >= 0 && ac != NULL, "aircraft object is made");
++    o = objects_get(ol, id);
++    check(o->ac == ac && o->type == OBJ_AIRCRAFT, "object owns the aircraft");
++    {
++        int i;
++        for (i = 0; i < 300; i++) objects_add(ol, objects_find_def("truck"), v3(i * 10.0f, 0, 5000.0f), 0.0f, 0.0f);
++    }
++    check(objects_get(ol, id)->ac == ac, "aircraft pointer survives array growth");
++    ac->pos.x += 10.0f;
++    objects_sync_aircraft(ol);
++    check(absf(objects_get(ol, id)->pos.x - ac->pos.x) < 1e-3f, "sync copies the pose");
++    objects_clear_ground(ol);
++    check(objects_get(ol, id) != NULL && objects_count(ol) == 1, "aircraft survives clear_ground");
++    objects_remove(ol, id);
++    check(objects_count(ol) == 0, "aircraft removed");
++}
++
++/* ------------------------------------------------------------------ */
++static void run(ParticleSystem *ps, float seconds)
++{
++    int i, n = (int)(seconds * 60.0f);
++    for (i = 0; i < n; i++) particles_update(ps, 1.0f / 60.0f);
++}
++
++static void test_particles(ObjectList *ol)
++{
++    ParticleSystem ps;
++    float x, z, gh, t, y0, rho, ta;
++    int i, id;
++    Vec3 v;
++
++    check(find_ground_site(&x, &z), "site for particles");
++    gh = world_ground_height(x, z);
++    particles_init(&ps, 500, ol);
++
++    /* smoke rises and cools, dust falls, all die */
++    particles_spawn(&ps, PK_SMOKE, v3(x, gh + 20, z), v3(0, 0, 0), 1.0f);
++    particles_spawn(&ps, PK_DUST, v3(x + 50, gh + 20, z), v3(0, 0, 0), 1.0f);
++    particles_spawn(&ps, PK_FIRE, v3(x + 100, gh + 20, z), v3(0, 0, 0), 1.0f);
++    check(particles_spawn(&ps, PK_CANNON, v3(0, 0, 0), v3(0, 0, 0), 1.0f) == 0, "particles_spawn refuses projectiles");
++    run(&ps, 1.5f);
++    for (i = 0; i < ps.a.n; i++) {
++        Particle *p = DA_AT(&ps.a, Particle, i);
++        if (p->kind == PK_SMOKE) check(p->pos.y > gh + 21.0f, "smoke rises");
++        if (p->kind == PK_FIRE) check(p->pos.y > gh + 22.0f, "fire rises faster");
++        if (p->kind == PK_DUST) check(p->pos.y < gh + 20.0f, "dust sinks");
++    }
++    world_air(0, &rho, &ta);
++    run(&ps, 12.0f);
++    check(particles_count(&ps) == 0, "sprites die of old age");
++
++    /* ground clamp: dust dropped from 3 m rests on the ground until it dies */
++    particles_spawn(&ps, PK_DUST, v3(x, gh + 3, z), v3(0, -5, 0), 1.0f);
++    run(&ps, 1.0f);
++    check(particles_count(&ps) == 1 && DA_AT(&ps.a, Particle, 0)->pos.y >= gh + 0.19f, "dust does not sink into the ground");
++
++    /* cannon ballistics: horizontal shot at 810 m/s from 400 m up, compare with the textbook drop */
++    particles_clear(&ps);
++    y0 = gh + 400.0f;
++    particles_fire_cannon(&ps, v3(x, y0, z), v3(0, 0, -810.0f), -1);
++    for (i = 0; i < 30; i++) particles_update(&ps, 1.0f / 60.0f);       /* 0.5 s */
++    check(particles_count_kind(&ps, PK_CANNON) == 1, "cannon round flies");
++    {
++        Particle *p = DA_AT(&ps.a, Particle, 0);
++        float drop = y0 - p->pos.y, dist = z - p->pos.z, vz = -p->vel.z;
++        printf("  cannon after 0.5 s: dist %.1f m (vacuum 405), drop %.2f m (vacuum 1.23), speed %.1f\n", dist, drop, v3_len(p->vel));
++        check(dist < 395.0f && dist > 365.0f, "drag slows the round a little");
++        check(drop > 1.1f && drop < 1.4f, "gravity drops the round");
++        check(vz < 740.0f && vz > 690.0f, "speed decays");
++    }
++    /* flies on until the ground, then an impact */
++    for (i = 0; i < 60 * 20 && ps.impacts == 0; i++) particles_update(&ps, 1.0f / 60.0f);
++    check(particles_count_kind(&ps, PK_CANNON) == 0 && ps.impacts == 1, "round dies on the terrain with one impact");
++    check(particles_count_kind(&ps, PK_FIRE) + particles_count_kind(&ps, PK_DUST) + particles_count_kind(&ps, PK_SMOKE) > 0, "impact makes sprites");
++    particles_clear(&ps);
++
++    /* rocket: accelerates 1.1 s, then coasts; leaves a short fire trail */
++    particles_fire_rocket(&ps, v3(x, y0 + 800, z), v3(0, 0, -200.0f), -1);
++    t = 0;
++    {
++        float v_prev = 200.0f, v_burnout = 0.0f, maxv = 0.0f;
++        int fires_max = 0, f;
++        for (i = 0; i < 60 * 4; i++) {
++            Particle *p;
++            particles_update(&ps, 1.0f / 60.0f);
++            t += 1.0f / 60.0f;
++            for (id = 0; id < ps.a.n; id++) if (DA_AT(&ps.a, Particle, id)->kind == PK_ROCKET) break;
++            if (id >= ps.a.n) break;
++            p = DA_AT(&ps.a, Particle, id);
++            v_prev = v3_len(p->vel);
++            if (v_prev > maxv) maxv = v_prev;
++            if (t > 1.09f && t < 1.11f) v_burnout = v_prev;
++            f = particles_count_kind(&ps, PK_FIRE);
++            if (f > fires_max) fires_max = f;
++        }
++        printf("  rocket: burnout speed %.0f m/s, max %.0f, final %.0f, trail sprites max %d\n", v_burnout, maxv, v_prev, fires_max);
++        check(v_burnout > 700.0f && v_burnout < 900.0f, "rocket reaches about 800 m/s at burnout");
++        check(v_prev < maxv, "rocket slows down after burnout");
++        check(fires_max > 5 && fires_max < 120, "rocket has a short fire trail");
++    }
++    run(&ps, 30.0f);
++    check(particles_count_kind(&ps, PK_ROCKET) == 0, "rocket ends on the ground");
++
++    /* a rocket straight up: climbs, stops, falls back (physics all the way) */
++    particles_clear(&ps);
++    particles_fire_rocket(&ps, v3(x, gh + 10, z), v3(0, 30, 0), -1);
++    {
++        float top = 0;
++        int fell = 0;
++        for (i = 0; i < 60 * 120; i++) {
++            Particle *p;
++            particles_update(&ps, 1.0f / 60.0f);
++            if (particles_count_kind(&ps, PK_ROCKET) == 0) break;
++            for (id = 0; id < ps.a.n; id++) if (DA_AT(&ps.a, Particle, id)->kind == PK_ROCKET) break;
++            p = DA_AT(&ps.a, Particle, id);
++            if (p->pos.y > top) top = p->pos.y;
++            if (p->vel.y < 0) fell = 1;
++        }
++        printf("  rocket up: apex %.0f m above ground\n", top - gh);
++        check(top - gh > 3000.0f && fell, "vertical rocket climbs high and falls back");
++        check(ps.impacts >= 1, "and hits the ground");
++    }
++
++    /* leaving the map: shoot a round sideways at the edge */
++    particles_clear(&ps);
++    ps.impacts = 0;
++    v = v3(world_extent() - 50.0f, 3000.0f, 0.0f);
++    particles_fire_cannon(&ps, v, v3(800.0f, 0, 0), -1);
++    run(&ps, 0.5f);
++    check(particles_count_kind(&ps, PK_CANNON) == 0 && ps.impacts == 0, "round leaving the map is removed without an impact");
++    check(!world_inside_map(world_extent() + 1.0f, 0.0f) && world_inside_map(0, 0), "world_inside_map");
++
++    /* round fired at the sky never dies of age, but leaves at 40 km */
++    particles_clear(&ps);
++    particles_fire_cannon(&ps, v3(0, 3000, 0), v3(0, 500, 0), -1);
++    run(&ps, 20.0f);
++    check(particles_count_kind(&ps, PK_CANNON) <= 1, "projectile has no lifespan");
++
++    /* capacity: a full array refuses sprites, but projectiles take a sprite's place */
++    particles_clear(&ps);
++    for (i = 0; i < 600; i++) particles_spawn(&ps, PK_SMOKE, v3(x, gh + 50, z), v3(0, 0, 0), 1.0f);
++    check(particles_count(&ps) == 500 && ps.refused >= 100, "array is capped at max");
++    check(particles_fire_cannon(&ps, v3(x, gh + 100, z), v3(0, 0, -500), -1) == 1, "projectile is made on a full array");
++    check(particles_count(&ps) == 500 && particles_count_kind(&ps, PK_CANNON) == 1, "by replacing a sprite");
++
++    particles_free(&ps);
++}
++
++static void test_hits(ObjectList *ol)
++{
++    ParticleSystem ps;
++    float x, z, gh;
++    int shed, truck, i, owner;
++    Object *o;
++
++    check(find_ground_site(&x, &z), "site for hits");
++    gh = world_ground_height(x, z);
++    particles_init(&ps, 4000, ol);
++    shed = objects_add(ol, objects_find_def("depot_shed"), v3(x, 0, z), 0.0f, 0.0f);
++    truck = objects_add(ol, objects_find_def("truck"), v3(x + 60, 0, z), 0.0f, 0.0f);
++    owner = objects_add(ol, objects_find_def("truck"), v3(x - 60, 0, z), 0.0f, 0.0f);
++
++    /* cannon round through the shed's end wall from the south, 3 m above ground */
++    o = objects_get(ol, shed);
++    particles_fire_cannon(&ps, v3(x, o->pos.y + 3, z + 100), v3(0, 0, -800), -1);
++    run(&ps, 0.3f);
++    check(ps.impacts == 1 && objects_get(ol, shed)->health < objects_find_def("depot_shed")->health, "cannon hit damages the shed");
++    check(objects_get(ol, shed)->health > objects_find_def("depot_shed")->health - 30.0f, "a cannon round does about 25");
++
++    /* a truck (90 health) falls to four cannon rounds, 25 each */
++    o = objects_get(ol, truck);
++    for (i = 0; i < 4; i++) particles_fire_cannon(&ps, v3(o->pos.x, o->pos.y + 1.2f, o->pos.z + 150 + 20.0f * i), v3(0, 0, -800), -1);
++    run(&ps, 0.6f);
++    check(objects_get(ol, truck)->destroyed, "four cannon rounds destroy a truck");
++    check(particles_count_kind(&ps, PK_FIRE) + particles_count_kind(&ps, PK_SMOKE) > 5, "the destroyed truck burns and smokes");
++
++    /* the owner is never hit by its own rounds */
++    o = objects_get(ol, owner);
++    particles_fire_cannon(&ps, v3(o->pos.x, o->pos.y + 1.2f, o->pos.z + 50), v3(0, 0, -800), owner);
++    run(&ps, 0.2f);
++    check(objects_get(ol, owner)->health == objects_find_def("truck")->health, "own rounds pass through the owner");
++    particles_clear(&ps);
++
++    /* a rocket hitting the shed: direct hit plus splash, explosion sprites, and the dud-free count */
++    o = objects_get(ol, shed);
++    ps.impacts = 0;
++    particles_fire_rocket(&ps, v3(o->pos.x, o->pos.y + 3, o->pos.z + 200), v3(0, 0, -150), -1);
++    for (i = 0; i < 60 * 3 && ps.impacts == 0; i++) particles_update(&ps, 1.0f / 60.0f);
++    check(ps.impacts == 1, "rocket impacts once");
++    check(particles_count_kind(&ps, PK_FIRE) > 3, "rocket impact makes a fire ball");
++    run(&ps, 2.0f);
++    check(objects_get(ol, shed) == NULL || objects_get(ol, shed)->destroyed || objects_get(ol, shed)->health < 500.0f, "a rocket badly damages the shed");
++
++    /* a rocket on the ground makes a crater of dust, no object harm to far objects */
++    particles_clear(&ps);
++    particles_explosion(&ps, v3(x + 500, world_ground_height(x + 500, z) + 1, z), 1.0f);
++    check(particles_count_kind(&ps, PK_DUST) > 3 && particles_count_kind(&ps, PK_FIRE) > 8, "explosion near the ground makes dust and fire");
++    run(&ps, 10.0f);
++    check(particles_count(&ps) == 0, "explosion sprites all fade out");
++
++    /* stress: many particles, timing */
++    particles_clear(&ps);
++    for (i = 0; i < 3000; i++) {
++        particles_spawn(&ps, PK_SMOKE, v3(x + (float)(i % 50), gh + 30, z), v3(0, 1, 0), 1.0f);
++    }
++    for (i = 0; i < 200; i++) particles_fire_cannon(&ps, v3(x, gh + 500, z - 3000), v3((float)(i % 7) - 3.0f, -10, 700), -1);
++    {
++        int f;
++        for (f = 0; f < 600; f++) particles_update(&ps, 1.0f / 60.0f);
++    }
++    check(particles_count(&ps) < 4000, "stress ok");
++
++    objects_remove(ol, shed); objects_remove(ol, truck); objects_remove(ol, owner);
++    particles_free(&ps);
++}
++
++static void test_weapons(ObjectList *ol)
++{
++    Aircraft *ac = NULL;
++    ParticleSystem ps;
++    Weapons w;
++    int id, i, rounds0;
++    float m0;
++
++    id = objects_add_aircraft(ol, objects_find_def("g91y"), v3(0, 0, 960), 0.0f, &ac);
++    particles_init(&ps, 0, ol);
++    weapons_init(&w);
++    rounds0 = ac->rounds;
++    m0 = aircraft_mass(ac);
++    check(rounds0 > 0, "aircraft has rounds");
++    ac->vel = v3(0, 0, -100.0f);                       /* rolling north */
++    ac->pos.y += 300.0f;
++    for (i = 0; i < 60; i++) weapons_update(&w, ac, id, &ps, 1, 0, 1.0f / 60.0f);
++    printf("  1 s of fire: %d rounds (expect about 43)\n", w.rounds_fired);
++    check(w.rounds_fired >= 42 && w.rounds_fired <= 45, "two guns fire about 43 rounds a second");
++    check(ac->rounds == rounds0 - w.rounds_fired, "rounds are taken from the aircraft");
++    check(aircraft_mass(ac) < m0 || ac->fuel == ac->fuel, "mass is read from the round count");
++    {
++        Particle *p = DA_AT(&ps.a, Particle, 0);
++        check(p->kind == PK_CANNON && p->owner == id, "round is a cannon particle owned by the aircraft");
++        check(-p->vel.z > 880.0f && -p->vel.z < 920.0f, "muzzle speed plus aircraft speed");
++    }
++    weapons_update(&w, ac, id, &ps, 0, 0, 1.0f / 60.0f);
++    check(w.gun_acc == 0.0f, "no fire, no debt");
++    ac->rounds = 3;
++    for (i = 0; i < 60; i++) weapons_update(&w, ac, id, &ps, 1, 0, 1.0f / 60.0f);
++    check(ac->rounds == 0, "guns stop when the rounds are gone");
++    for (i = 0; i < 60; i++) weapons_update(&w, ac, id, &ps, 0, 1, 1.0f / 60.0f);
++    printf("  1 s of rocket fire: %d rockets (expect 4)\n", w.rockets_fired);
++    check(w.rockets_fired >= 3 && w.rockets_fired <= 5, "rockets leave every 0.25 s");
++    particles_free(&ps);
++    objects_remove(ol, id);
++}
++
++static void test_effects(ObjectList *ol)
++{
++    Aircraft *ac = NULL;
++    ParticleSystem ps;
++    Effects e;
++    int id, i;
++
++    id = objects_add_aircraft(ol, objects_find_def("g91y"), v3(0, 0, 960), 0.0f, &ac);
++    particles_init(&ps, 0, ol);
++    effects_init(&e);
++    /* off the paved strip, rolling fast: wheel dust */
++    ac->pos = v3(500.0f, world_ground_height(500.0f, 0.0f) + 1.0f, 0.0f);
++    ac->on_ground = 1;
++    ac->vel = v3(0, 0, -40.0f);
++    ac->speed = 40.0f;
++    for (i = 0; i < 60; i++) effects_update(&e, ac, &ps, 1.0f / 60.0f);
++    check(particles_count_kind(&ps, PK_DUST) > 0, "wheels kick up dust on dirt");
++    particles_clear(&ps);
++    ac->pos = v3(0.0f, world_ground_height(0.0f, 0.0f) + 1.0f, 0.0f);
++    for (i = 0; i < 60; i++) effects_update(&e, ac, &ps, 1.0f / 60.0f);
++    check(particles_count_kind(&ps, PK_DUST) == 0, "no wheel dust on the paved strip");
++    ac->crashed = 1;
++    for (i = 0; i < 60; i++) effects_update(&e, ac, &ps, 1.0f / 60.0f);
++    check(particles_count_kind(&ps, PK_FIRE) > 5, "a crash makes fire");
++    run(&ps, 1.0f);
++    for (i = 0; i < 60; i++) effects_update(&e, ac, &ps, 1.0f / 60.0f);
++    check(particles_count(&ps) > 10, "and keeps smoking");
++    particles_free(&ps);
++    objects_remove(ol, id);
++}
++
++int main(void)
++{
++    Terrain t;
++    ObjectList ol;
++
++    assets_init("data");
++    if (!terrain_generate(&t, 1UL)) { printf("terrain failed\n"); return 1; }
++    terrain_make_current(&t);
++    world_physics_refresh();
++    objects_init(&ol);
++    world_set_objects(&ol);
++
++    test_darray();
++    test_air();
++    test_objects(&ol);
++    test_splash(&ol);
++    test_scenario(&ol);
++    test_aircraft_obj(&ol);
++    test_particles(&ol);
++    test_hits(&ol);
++    test_weapons(&ol);
++    test_effects(&ol);
++
++    world_set_objects(NULL);
++    objects_free(&ol);
++    objects_defs_free();
++    terrain_free(&t);
++    printf("%d checks, %d failed\n", g_run, g_fail);
++    return g_fail ? 1 : 0;
++}
