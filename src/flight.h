@@ -53,6 +53,8 @@ typedef struct AircraftDef {
     Vec3  gear[MAX_GEAR];          /* wheel contact points */
     int   nhit;
     Vec3  hit[MAX_HIT];            /* crash points: nose, wing tips, tail, belly... */
+    Vec3  gun[2];                  /* cannon muzzles, body axes (used when ngun > 0) */
+    Vec3  rocket[2];               /* rocket stations under the wings (test firing until the stores step) */
 } AircraftDef;
 
 typedef struct Controls {

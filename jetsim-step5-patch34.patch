@@ -861,24 +861,34 @@ index 6d7f10f..50b0c12 100644
  `tools/terrain_test.c` checks the terrain headless (triangle cap per detail/range, cracks, file round trip).
 +`tools/step5_test.c` (+ `tools/headless/` stand-ins for SDL, GL and assets) checks the object list, boxes, particle physics, hits and weapons.
 diff --git a/jetsim.cbp b/jetsim.cbp
-index 713d9df..fa4b69f 100644
+index 21c3e0b..2b266be 100644
 --- a/jetsim.cbp
 +++ b/jetsim.cbp
-@@ -108,6 +108,16 @@
- 		<Unit filename="src/models.h" />
- 		<Unit filename="src/terrain.c"><Option compilerVar="CC" /></Unit>
+@@ -120,6 +120,26 @@
+ 			<Option compilerVar="CC" />
+ 		</Unit>
  		<Unit filename="src/terrain.h" />
-+		<Unit filename="src/darray.c"><Option compilerVar="CC" /></Unit>
++		<Unit filename="src/darray.c">
++			<Option compilerVar="CC" />
++		</Unit>
 +		<Unit filename="src/darray.h" />
-+		<Unit filename="src/objects.c"><Option compilerVar="CC" /></Unit>
-+		<Unit filename="src/objects.h" />
-+		<Unit filename="src/particles.c"><Option compilerVar="CC" /></Unit>
-+		<Unit filename="src/particles.h" />
-+		<Unit filename="src/weapons.c"><Option compilerVar="CC" /></Unit>
-+		<Unit filename="src/weapons.h" />
-+		<Unit filename="src/effects.c"><Option compilerVar="CC" /></Unit>
++		<Unit filename="src/effects.c">
++			<Option compilerVar="CC" />
++		</Unit>
 +		<Unit filename="src/effects.h" />
- 		<Unit filename="src/objload.c">
++		<Unit filename="src/objects.c">
++			<Option compilerVar="CC" />
++		</Unit>
++		<Unit filename="src/objects.h" />
++		<Unit filename="src/particles.c">
++			<Option compilerVar="CC" />
++		</Unit>
++		<Unit filename="src/particles.h" />
++		<Unit filename="src/weapons.c">
++			<Option compilerVar="CC" />
++		</Unit>
++		<Unit filename="src/weapons.h" />
+ 		<Unit filename="src/vmath.c">
  			<Option compilerVar="CC" />
  		</Unit>
 diff --git a/src/aircraft_defs.c b/src/aircraft_defs.c

@@ -120,6 +120,26 @@
 			<Option compilerVar="CC" />
 		</Unit>
 		<Unit filename="src/terrain.h" />
+		<Unit filename="src/darray.c">
+			<Option compilerVar="CC" />
+		</Unit>
+		<Unit filename="src/darray.h" />
+		<Unit filename="src/effects.c">
+			<Option compilerVar="CC" />
+		</Unit>
+		<Unit filename="src/effects.h" />
+		<Unit filename="src/objects.c">
+			<Option compilerVar="CC" />
+		</Unit>
+		<Unit filename="src/objects.h" />
+		<Unit filename="src/particles.c">
+			<Option compilerVar="CC" />
+		</Unit>
+		<Unit filename="src/particles.h" />
+		<Unit filename="src/weapons.c">
+			<Option compilerVar="CC" />
+		</Unit>
+		<Unit filename="src/weapons.h" />
 		<Unit filename="src/vmath.c">
 			<Option compilerVar="CC" />
 		</Unit>

@@ -13,6 +13,11 @@
 #include "objload.h"
 #include "models.h"
 #include "terrain.h"
+#include "world.h"
+#include "objects.h"
+#include "particles.h"
+#include "weapons.h"
+#include "effects.h"
 #include "flight.h"
 #include "camera.h"
 
@@ -22,9 +27,9 @@
 #define FOG_START_FRAC 0.12f      /* fog starts at this fraction of the terrain view distance */
 
 #ifdef _DEBUG
-#define TITLE "JetSim - step 2 [DEBUG]"
+#define TITLE "JetSim [DEBUG]"
 #else
-#define TITLE "JetSim - step 2"
+#define TITLE "JetSim"
 #endif
 
 typedef struct Sky {
@@ -512,12 +517,16 @@ static void draw_afterburner(const Aircraft *a)
 #define START_Z   960.0f
 
 typedef struct Scene {
-    Aircraft ac;
+    Aircraft *ac;                  /* the player's aircraft: owned by the object list */
+    int player_id;                 /* its object id */
+    ObjectList objs;               /* aircraft, vehicles, airstrips, buildings */
+    ParticleSystem parts;          /* dust, smoke, fire, projectiles */
+    Weapons weap;
+    Effects fx;
     Camera cam;
     Mesh ac_mesh;
     Mesh ac_gear;
     Mesh ac_chute;
-    Mesh runway;
     Terrain terrain;
 } Scene;
 
@@ -533,11 +542,32 @@ static Scene g_scene;
 #define JOY_BTN_GEAR       1
 #define JOY_BTN_CAMERA     2
 #define JOY_BTN_AFTERBURN  3
+#define JOY_BTN_GUN        4
+#define JOY_BTN_ROCKET     5
+
+/* (Re)creates what stands and drives in the world from the scenario file; the player's aircraft stays. */
+static void load_scenario(Scene *sc)
+{
+    int n;
+    objects_clear_ground(&sc->objs);
+    n = objects_load_scenario(&sc->objs, "scenario.txt");
+    if (n < 0) {
+        printf("scenario.txt not found: only the runway is placed\n");
+        objects_add(&sc->objs, objects_find_def("runway"), v3(0.0f, 0.0f, 0.0f), 0.0f, 0.0f);
+    } else {
+        printf("scenario.txt: %d objects placed\n", n);
+    }
+}
 
 static void reset_flight(Scene *sc)
 {
-    aircraft_init(&sc->ac, &DEF_G91Y, v3(0.0f, 0.0f, START_Z), 0.0f);
-    camera_init(&sc->cam, &sc->ac);
+    aircraft_init(sc->ac, &DEF_G91Y, v3(0.0f, 0.0f, START_Z), 0.0f);
+    camera_init(&sc->cam, sc->ac);
+    objects_sync_aircraft(&sc->objs);
+    particles_clear(&sc->parts);
+    weapons_init(&sc->weap);
+    effects_init(&sc->fx);
+    load_scenario(sc);
 }
 
 static float approach(float cur, float target, float rate, float dt)
@@ -562,7 +592,7 @@ static void text_center(int w, float y, float scale, float r, float g, float b, 
 static void draw_hud(const App *app, const Scene *sc, const Report *rep,
                      int w, int h, int tris)
 {
-    const Aircraft *a = &sc->ac;
+    const Aircraft *a = sc->ac;
     char buf[160];
     int hh, mm, i, hdg;
     float sm, bg, lsm, lbg, y, ttg;
@@ -584,6 +614,9 @@ static void draw_hud(const App *app, const Scene *sc, const Report *rep,
                  (int)(terrain_range_dist(sc->terrain.range) / 1000.0f + 0.5f),
                  sc->terrain.ntri, terrain_detail_limit(sc->terrain.detail));
     font_text(6.0f, 6.0f + lbg, sm, 0.8f, 1.0f, 0.8f, buf);
+    SDL_snprintf(buf, sizeof(buf), "OBJECTS %d  PARTICLES %d  CANNON ROUNDS %d",
+                 objects_count(&sc->objs), particles_count(&sc->parts), a->rounds);
+    font_text(6.0f, 6.0f + lbg + lsm, sm, 0.8f, 1.0f, 0.8f, buf);
 #ifdef _DEBUG
     font_text((float)w - 5.0f * 6.0f * sm - 8.0f, 6.0f + lbg, sm, 1.0f, 0.4f, 0.4f, "DEBUG");
 #endif
@@ -598,6 +631,8 @@ static void draw_hud(const App *app, const Scene *sc, const Report *rep,
     y -= lsm;
     font_text(6.0f, y, sm, 0.9f, 0.9f, 0.9f,
               "F FLAPS  P DRAG CHUTE (ONCE)   KEYPAD VIEWS: 1-9 AROUND  5 DEFAULT  0 TOP  . BELOW  + - ZOOM");
+    y -= lsm;
+    font_text(6.0f, y, sm, 0.9f, 0.9f, 0.9f, "X CANNON (HOLD)  V ROCKET (TEST, UNLIMITED)");
 
     hdg = (int)(m_atan2(a->fwd.x, -a->fwd.z) * 57.29578f + 0.5f);
     if (hdg < 0) hdg += 360;
@@ -736,26 +771,22 @@ static void render(const App *app, const Sky *sky, Scene *sc, const Report *rep,
     tv.vp_h = h;
     tris = terrain_draw(&sc->terrain, &tv);
 
-    glEnable(GL_POLYGON_OFFSET_FILL);
-    glPolygonOffset(-2.0f, -2.0f);
-    mesh_draw(&sc->runway);
-    glDisable(GL_POLYGON_OFFSET_FILL);
-    tris += sc->runway.ntri;
+    tris += objects_draw(&sc->objs, sc->cam.pos);        /* runway, buildings, vehicles */
 
     if (sc->cam.mode != CAM_COCKPIT) {
-        aircraft_matrix(&sc->ac, mdl);
+        aircraft_matrix(sc->ac, mdl);
         glPushMatrix();
         glMultMatrixf(mdl);
         mesh_draw(&sc->ac_mesh);
         tris += sc->ac_mesh.ntri;
-        if (sc->ac.gear_down) {
+        if (sc->ac->gear_down) {
             mesh_draw(&sc->ac_gear);
             tris += sc->ac_gear.ntri;
         }
-        draw_afterburner(&sc->ac);
-        if (sc->ac.chute_open > 0.01f) {
+        draw_afterburner(sc->ac);
+        if (sc->ac->chute_open > 0.01f) {
             glTranslatef(0.0f, 0.45f, 6.1f);                 /* attachment point at the tail */
-            glScalef(sc->ac.chute_open, sc->ac.chute_open, sc->ac.chute_open);
+            glScalef(sc->ac->chute_open, sc->ac->chute_open, sc->ac->chute_open);
             glDisable(GL_CULL_FACE);
             mesh_draw(&sc->ac_chute);
             glEnable(GL_CULL_FACE);
@@ -764,8 +795,10 @@ static void render(const App *app, const Sky *sky, Scene *sc, const Report *rep,
         glPopMatrix();
     }
 
+    /* particles last: opaque projectile lines, then the semi-transparent sprites */
     glDisable(GL_LIGHTING);
     glPolygonMode(GL_FRONT_AND_BACK, GL_FILL);
+    particles_draw(&sc->parts, &tv, vdist);
     draw_hud(app, sc, rep, w, h, tris);
 }
 
@@ -997,8 +1030,16 @@ int main(int argc, char *argv[])
         plat_shutdown();
         return 1;
     }
-    mesh_init(&sc->runway);
-    model_build_runway(&sc->runway);
+    objects_init(&sc->objs);
+    objects_defs_load();
+    world_set_objects(&sc->objs);
+    world_physics_refresh();
+    sc->player_id = objects_add_aircraft(&sc->objs, objects_find_def("g91y"), v3(0.0f, 0.0f, START_Z), 0.0f, &sc->ac);
+    if (sc->player_id < 0) {
+        plat_fatal("Cannot create the player's aircraft (out of memory?).");
+        return 1;
+    }
+    particles_init(&sc->parts, 0, &sc->objs);
     reset_flight(sc);
     query_caps(&rep, app.vsync);
     gl_check("init");
@@ -1026,7 +1067,7 @@ int main(int argc, char *argv[])
         if (in.pressed[KEY_R])     { reset_flight(sc); kp = kr = ky = 0.0f; }
         if (in.pressed[KEY_C] || in.joy_pressed[JOY_BTN_CAMERA]) {
             camera_next_mode(&sc->cam);
-            camera_update(&sc->cam, &sc->ac, 0.0f);
+            camera_update(&sc->cam, sc->ac, 0.0f);
         }
 
         /* keypad camera: a ring of views around the aircraft (like looking down at a clock)
@@ -1085,7 +1126,14 @@ int main(int argc, char *argv[])
             float dt = (float)(SIM_DT_MS / 1000.0);
             if (!app.paused) {
                 app.time += dt;
-                aircraft_step(&sc->ac, &ctl, dt);
+                aircraft_step(sc->ac, &ctl, dt);
+                objects_sync_aircraft(&sc->objs);
+                weapons_update(&sc->weap, sc->ac, sc->player_id, &sc->parts,
+                               in.down[KEY_X] || in.joy_down[JOY_BTN_GUN],
+                               in.down[KEY_V] || in.joy_down[JOY_BTN_ROCKET], dt);
+                effects_update(&sc->fx, sc->ac, &sc->parts, dt);
+                objects_update(&sc->objs, &sc->parts, dt);
+                particles_update(&sc->parts, dt);
                 ctl.gear_toggle = 0;               /* consumed */
                 ctl.ab_request = 0;
                 ctl.ab_toggle = 0;
@@ -1093,7 +1141,7 @@ int main(int argc, char *argv[])
                 ctl.flap_toggle = 0;
                 if (app.tod_auto) app.hour += dt * 0.5f;
             }
-            camera_update(&sc->cam, &sc->ac, dt);   /* also while paused: inspect the model */
+            camera_update(&sc->cam, sc->ac, dt);   /* also while paused: inspect the model */
             if (in.down[KEY_RBRACKET]) app.hour += dt * 2.0f;
             if (in.down[KEY_LBRACKET]) app.hour -= dt * 2.0f;
             if (app.hour >= 24.0f) app.hour -= 24.0f;
@@ -1113,7 +1161,7 @@ int main(int argc, char *argv[])
             app.fps = (double)fps_frames * 1000.0 / fps_acc;
             app.frame_ms = fps_acc / (double)fps_frames;
             DBG(("fps %.1f  frame %.2f ms  spd %.0f  alt %.0f", app.fps, app.frame_ms,
-                 (double)sc->ac.speed, (double)sc->ac.pos.y));
+                 (double)sc->ac->speed, (double)sc->ac->pos.y));
             fps_frames = 0;
             fps_acc = 0.0;
         }
@@ -1129,7 +1177,9 @@ int main(int argc, char *argv[])
     mesh_free(&sc->ac_mesh);
     mesh_free(&sc->ac_gear);
     mesh_free(&sc->ac_chute);
-    mesh_free(&sc->runway);
+    particles_free(&sc->parts);
+    objects_free(&sc->objs);
+    objects_defs_free();
     terrain_free(&sc->terrain);
     font_shutdown();
     plat_shutdown();

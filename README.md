@@ -1,4 +1,4 @@
-# JetSim - end of step 4: heightmap terrain with quadtree LOD (on top of 3a: OBJ models, air model)
+# JetSim - end of step 5: object list, particle system, cannon and rockets (on top of 4: terrain, 3a: OBJ models, air model)
 
 ANSI C (C89), SDL2 + OpenGL 2.1 fixed function, no other dependencies.
 
@@ -10,7 +10,7 @@ If your SDL2 headers reject `-std=c89 -pedantic`, change it to `-std=gnu89` in t
 AROS: build the `Debug_AROS` / `Release_AROS` Code::Blocks targets (they define `__AROS__`, which selects the
 `SDL2/` include paths in `glh.h`).
 
-See `docs/PROJECT_BRIEF.md` for the project goals, constraints, steps and decisions. Status: steps 1-4 done (flight model, G.91Y model, terrain); step 5 (buildings, vehicles, then enemies, weapons and mission) is next.
+See `docs/PROJECT_BRIEF.md` for the project goals, constraints, steps and decisions. Status: steps 1-5 done (flight model, G.91Y model, terrain, object list + particles + weapon effects); the next steps are enemies, stores and the mission.
 
 ## Command line
 ```
@@ -39,6 +39,32 @@ functions (`terrain_set_range()`, 16/32/64/128 km) are kept in `terrain.c` for l
 noise), never on the LOD level. A paused or steady view always gives the same blocks. `world_ground_height()` reads the full-resolution map.
 `tools/terrain_test.c` is a headless test (triangle targets and limits, cracks, flicker, files); build line is in its header.
 
+## Objects, scenario and particles (step 5)
+**Object list** (`objects.*`, `darray.*`): one growable array holds everything that stands, drives or flies: the player's aircraft,
+vehicles, airstrips and buildings. Objects are addressed by id (stable), never by pointer, because the array moves when it grows.
+Types are data: an `ObjectDef` table in `objects.c` names the model (an OBJ under `data/`, or a built-in builder), a collision
+box, health, speed, draw distance and the size of its fire. Present defs: `g91y`, `runway`, `depot_shed`, `fuel_tank`, `truck`.
+To add one: put `xxx.obj`/`.mtl` in `data/objects/` (nose / front = -Z, +Y up, metres, origin on the ground) and add a line to the table.
+`python3 tools/gen_objects.py` regenerates the three starter models (truck 120, shed 44, fuel tank 46 triangles; overwrites edits).
+**Scenario** (`data/scenario.txt`): one line per object, `object <def> <x> <z> <heading degrees> [speed m/s]`; x, z in metres from the
+middle of the map (-z = north), heading 0 = north, 90 = east. If the file is missing only the runway is placed. The supplied one
+has the airfield, a depot of 2 sheds and 3 fuel tanks 10 km north, 2 parked trucks and a convoy of 5 trucks driving east at 6 m/s
+(vehicles follow the ground and stop where it is too steep or at the map edge).
+**Particles** (`particles.*`): another growable array (4000 at most; a full array refuses new smoke and dust but a projectile always
+gets in). Sprites (dust, smoke, fire) are semi-transparent soft discs that grow, fade in and out and die after a limited life.
+Hot gases are buoyant while warmer than the air and cool towards it; dust falls. Projectiles are opaque 3D lines and live until
+they hit the terrain or a solid object or leave the map (or pass 40 km up): a cannon round is a 3 m bright yellow line, a rocket a 9 m light
+grey line with a short fire trail. Everything obeys the same physics, in the fixed 60 Hz step (so pause stops it): gravity 9.81,
+drag from the air density at the particle's altitude (`world_air()`, table from `atmos.c`), wind (`world_wind()`, zero for now), and the
+speed of the shooter added at launch. Hits are tested along the path of each step (terrain and the oriented collision boxes of the
+objects), so fast rounds do not tunnel. A cannon hit does 25 damage; a rocket does 300 plus a 450 splash within 14 m and an explosion
+with fire, smoke, dust and flying dirt. A destroyed object becomes a wreck: lower, still solid, smoking and burning for 30 s or more.
+**Weapons** (`weapons.*`): 2 x 30 mm at 810 m/s and 21.7 rounds/s each, from the real round count (the aircraft gets lighter);
+rockets are a test only (unlimited, one every 0.25 s, motor 1.1 s) until the stores step. **Effects** (`effects.*`): wheel dust on dirt,
+jet-blast dust when low with power, a fireball and 40 s of smoke at a crash. Keys: **X** cannon (hold), **V** rocket (joystick buttons 4 and 5).
+The HUD shows object and particle counts. `tools/step5_test.c` is the headless test (list, boxes, ballistics, hits, weapons; build line in its
+header, stand-ins in `tools/headless/`).
+
 ## Flying
 You start on the runway (heading north, 960 m from the middle, parked). Full throttle (W), rotate at ~270 km/h
 (pull back: Down arrow), gear up (G) once airborne. To land: gear down (G), ~280 km/h on approach, touch down gently
@@ -64,6 +90,7 @@ hitting terrain crashes the aircraft; R restarts.
 | F1 | GL capability report |
 | F2 / F3 / F4 / F5 / F6 | wireframe / fog / lighting / vsync / auto time of day |
 | F7 | terrain detail |
+| X / V | cannon (hold) / rocket (test, unlimited) |
 | [ and ] | change the hour |
 
 Joystick (optional): axis 0 roll, axis 1 pitch; buttons 0 brake, 1 gear, 2 camera, 3 afterburner (jumps between 100 % and full). Mapping constants are at the
@@ -84,8 +111,8 @@ so the aircraft is noticeably less powerful than on a standard day. Change it wi
 
 ## Layout
 `plat.*` SDL window/input/time (the only file a port should need to touch), `glh.h` GL includes, `vmath.*` math,
-`mesh.*` flat-shaded triangle meshes, `assets.*` data-file lookup, `objload.*` Wavefront OBJ/MTL loader, `models.*` runway, `terrain.*` heightmap, generator, file I/O and quadtree LOD drawing, `world.*` what physics asks the
-world (ground height, solid objects), `flight.*` flight model + ground handling + crash tests,
+`mesh.*` flat-shaded triangle meshes, `assets.*` data-file lookup, `objload.*` Wavefront OBJ/MTL loader, `models.*` runway builder, `terrain.*` heightmap, generator, file I/O and quadtree LOD drawing, `world.*` what physics asks the
+world (ground, solid objects, air, map limits), `darray.*` growable array, `objects.*` object list and defs, `particles.*`, `weapons.*`, `effects.*`, `flight.*` flight model + ground handling + crash tests,
 `aircraft_defs.c` aircraft data, `camera.*` chase/cockpit cameras, `font.*` bitmap text, `main.c` loop, sky, HUD.
 Conventions: +Y up, nose points to -Z, metres, body axes x right / y up / z back.
 
@@ -104,8 +131,7 @@ coloured) fade in from dusk, are dimmer near the horizon and turn with the hour 
 
 ## Fuel
 Weights (Wikipedia): empty 4,000 kg (3,900 + pilot and his systems), max payload 1,814 kg, max takeoff weight 8,700 kg;
-the 2 x 30 mm DEFA cannons carry 125 rounds each (about 0.43 kg a round, counted in the mass; firing comes with the
-weapons step). Payload under the wings is 0 for now. Plus 2,500 kg of internal fuel (3,200 L at 0.78 kg/L; the capacity comes
+the 2 x 30 mm DEFA cannons carry 125 rounds each (about 0.43 kg a round, counted in the mass; X fires them). Payload under the wings is 0 for now. Plus 2,500 kg of internal fuel (3,200 L at 0.78 kg/L; the capacity comes
 from a secondary source, edit `fuel_cap` in `aircraft_defs.c` if you find a better one). Fuel flow follows thrust using J85-class specific consumption (1.24 lb/lbf/h dry,
 2.13 with afterburner), with a higher idle flow, and falls with altitude along with the thrust. About 2,700 kg/h at
 100 %, 7,900 kg/h in full afterburner. The aircraft gets lighter as fuel burns; at zero fuel both engines flame out.
@@ -123,7 +149,7 @@ nose towards -Z. A missing required file is a fatal error: the game shows a mess
 
 ## Adding an aircraft
 Export `data/aircraft/xxx.obj` (+ gear OBJ), add an `AircraftDef` in `aircraft_defs.c` (file names, mass, thrust, wing
-area, nozzles, gear and crash points), declare it in `flight.h`. Vehicles and buildings follow in step 5 and later via `world_point_solid()`.
+area, nozzles, gear and crash points), declare it in `flight.h`. Vehicles, buildings and airstrips are added in `objects.c` (see Objects above); `world_point_solid()` sees them.
 
 ## Planned: external stores (weapons step, later)
 Four pylons (the model has them, empty), 1,814 kg total, 8,700 kg maximum takeoff weight. Intended store types,

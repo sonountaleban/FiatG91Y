@@ -1,0 +1,15 @@
+# Depot shed materials (Kd is the flat colour used by the game)
+newmtl sand
+Kd 0.780 0.680 0.470
+newmtl tan
+Kd 0.660 0.570 0.400
+newmtl brown
+Kd 0.480 0.340 0.200
+newmtl roof
+Kd 0.460 0.420 0.370
+newmtl dark
+Kd 0.070 0.070 0.080
+newmtl glass
+Kd 0.380 0.520 0.620
+newmtl tank
+Kd 0.740 0.720 0.660

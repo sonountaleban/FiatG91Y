@@ -51,5 +51,9 @@ const AircraftDef DEF_G91Y = {
         { 0.00f, -0.77f, -2.50f },     /* forward belly */
         { 0.00f, -0.79f,  1.50f },     /* mid belly */
         { 0.00f,  2.58f,  6.05f },     /* fin top */
-        { 0.00f,  0.40f,  0.00f } }    /* canopy area (unused slot padding) */
+        { 0.00f,  0.40f,  0.00f } },   /* canopy area (unused slot padding) */
+    {   {-0.50f, -0.30f, -4.60f },     /* left cannon muzzle */
+        { 0.50f, -0.30f, -4.60f } },   /* right cannon muzzle */
+    {   {-2.03f, -0.74f, -0.30f },     /* left rocket station (under the inner pylon) */
+        { 2.03f, -0.74f, -0.30f } }    /* right rocket station */
 };

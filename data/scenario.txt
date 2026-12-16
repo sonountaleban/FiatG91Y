@@ -1,0 +1,23 @@
+# JetSim scenario: what stands and drives in the world.
+#   object <def name> <x> <z> <heading degrees> [speed m/s]
+# x, z are metres from the middle of the map (-z = north, +x = east); heading 0 = north, 90 = east.
+# Def names are listed in src/objects.c. Lines starting with # are ignored.
+
+# the airfield: the runway lies along z, the aircraft starts at its south end (z = 960) heading north
+object runway 0 0 0
+
+# supply depot, 10 km north of the airfield
+object depot_shed 1000 -10000 0
+object depot_shed 1000 -10050 0
+object fuel_tank  1040 -10010 0
+object fuel_tank  1040 -9990 0
+object fuel_tank  1040 -10030 0
+object truck       960 -10100 20 0
+object truck       950 -10120 -15 0
+
+# a convoy driving east at 6 m/s (it stops by itself where the ground gets too steep)
+object truck -2000 -8000 90 6
+object truck -2040 -8000 90 6
+object truck -2080 -8000 90 6
+object truck -2120 -8000 90 6
+object truck -2160 -8000 90 6
