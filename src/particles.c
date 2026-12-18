@@ -1,3 +1,20 @@
+/* particles.c - dust, smoke, fire and projectiles.
+ *
+ * Everything lives in one DArray of Particle, and each particle is one of five kinds:
+ *   SPRITES (dust, smoke, fire): soft see-through discs with a limited life. They grow, fade in
+ *     quickly and fade out slowly, and die when their life is over.
+ *   PROJECTILES (cannon round, rocket): opaque 3D lines with NO life limit. They end only when they
+ *     hit something, leave the map or go above 40 km.
+ *
+ * "Obeying the physics of the game" means the particles use the same ingredients as the aircraft:
+ *   - gravity (WORLD_G),
+ *   - drag from the air density at their altitude (world_air), applied against the wind,
+ *   - hot gases are buoyant (Archimedes: lighter than the air around them while they are warmer),
+ *   - the speed of whatever launched them is added at launch (a round fired at 200 m/s from an
+ *     aircraft flying at 200 m/s starts at muzzle speed + 200 m/s),
+ *   - collisions with the real terrain height and the real object boxes.
+ * All of it runs in the fixed 60 Hz simulation step, so results do not depend on the frame rate
+ * and pausing the game freezes the particles too. */
 #include <string.h>
 #include "particles.h"
 #include "objects.h"
@@ -10,12 +27,17 @@
 /* ------------------------------------------------------------------ */
 /* the kinds                                                           */
 
+/* Every kind of particle is described by a row in the table below, so tuning or adding a kind is
+ * a data change. Not every field means something for every kind (sprites ignore len, projectiles
+ * ignore the sizes...); unused fields are 0. */
 typedef struct KindDef {
     float life;                 /* seconds (sprites) */
     float size0, size1;         /* sprite radius at birth / at the end */
     float temp;                 /* initial gas temperature, K (0 = solid) */
     float cool;                 /* 1/s: how fast the gas approaches the air temperature */
-    float dragk;                /* 0.5 * Cd * A / m, m^2/kg: drag acceleration = dragk * rho * v^2 */
+    float dragk;                /* 0.5 * Cd * A / m, m^2/kg: drag acceleration = dragk * rho * v^2.
+                                 * (Drag force = 0.5 * rho * v^2 * Cd * A; dividing by the mass gives an
+                                 * acceleration, so one number per kind covers shape, size and mass.) */
     float thrust;               /* rocket motor acceleration, m/s^2 */
     float burn;                 /* rocket motor burn time, s */
     float len;                  /* projectile line length, m */
@@ -24,6 +46,8 @@ typedef struct KindDef {
     float alpha;                /* peak opacity */
 } KindDef;
 
+/* Colours are chosen to read well on a sand-coloured desert: dust is sand, smoke is dark grey that
+ * lightens as it thins, fire goes from yellow-white to deep red-orange as it cools. */
 static const KindDef KD[PK_KINDS] = {
     /* dust  */ { 3.2f, 1.5f, 6.0f,    0.0f, 0.0f, 3.6f,    0.0f, 0.0f, 0.0f, 0.0f, { 205, 178, 128 }, { 215, 192, 150 }, 0.50f },
     /* smoke */ { 6.5f, 1.2f, 7.0f,  450.0f, 0.30f, 0.6f,   0.0f, 0.0f, 0.0f, 0.0f, {  58,  56,  54 }, {  96,  94,  92 }, 0.60f },
@@ -34,18 +58,24 @@ static const KindDef KD[PK_KINDS] = {
     /* rocket*/ { -1.0f, 0.0f, 0.0f,   0.0f, 0.0f, 2.3e-4f, 600.0f, 1.1f, 9.0f, 300.0f, { 205, 205, 210 }, { 205, 205, 210 }, 1.0f }
 };
 
-#define ROCKET_SPLASH_R   14.0f
-#define ROCKET_SPLASH_DMG 450.0f
-#define TRAIL_RATE        400.0f      /* fire particles per second along the rocket's path */
+#define ROCKET_SPLASH_R   14.0f       /* blast radius of the warhead, m */
+#define ROCKET_SPLASH_DMG 450.0f      /* damage at the very centre of the blast (falls to 0 at the radius) */
+#define TRAIL_RATE        400.0f      /* fire particles per second along the rocket's path: dense enough
+                                       * that the sprites overlap into a continuous trail at 800 m/s */
 
+/* Small linear-congruential random generator kept inside the system. Particles only need
+ * "looks random", not good statistics, and a private generator keeps the effects repeatable
+ * (the same seed gives the same explosion), which helps testing. Returns 0..1. */
 static float rnd(ParticleSystem *ps)             /* 0..1 */
 {
     ps->rng = (ps->rng * 1664525UL + 1013904223UL) & 0xFFFFFFFFUL;
     return (float)((ps->rng >> 8) & 0xFFFFUL) * (1.0f / 65535.0f);
 }
 
-static float srnd(ParticleSystem *ps) { return rnd(ps) * 2.0f - 1.0f; }
+static float srnd(ParticleSystem *ps) { return rnd(ps) * 2.0f - 1.0f; }     /* -1..1 */
 
+/* max = the most particles alive at once. This is the speed/memory guard: sprite effects simply
+ * stop spawning when the array is full instead of slowing the game down. */
 void particles_init(ParticleSystem *ps, int max, struct ObjectList *objects)
 {
     da_init(&ps->a, (int)sizeof(Particle), max > 0 ? max : PARTICLE_MAX_DEFAULT);
@@ -59,6 +89,7 @@ void particles_free(ParticleSystem *ps) { da_free(&ps->a); }
 void particles_clear(ParticleSystem *ps) { da_clear(&ps->a); }
 int  particles_count(const ParticleSystem *ps) { return ps->a.n; }
 
+/* Number of live particles of one kind (HUD / tests; a plain loop is fast enough). */
 int particles_count_kind(const ParticleSystem *ps, int kind)
 {
     int i, n = 0;
@@ -71,6 +102,10 @@ int particles_count_kind(const ParticleSystem *ps, int kind)
 /* ------------------------------------------------------------------ */
 /* making particles                                                    */
 
+/* Makes one sprite. scale multiplies its size, life_scale its lifetime. Each particle gets
+ * +-20..25 % random variation in life and size, so a cloud made of identical parts does not look
+ * like copies of one disc. Refused (and counted) when the array is full: losing a puff of smoke
+ * is better than a frame-rate drop. */
 static int spawn_sprite(ParticleSystem *ps, int kind, Vec3 pos, Vec3 vel, float scale, float life_scale)
 {
     Particle *p = (Particle *)da_push(&ps->a);
@@ -90,6 +125,8 @@ static int spawn_sprite(ParticleSystem *ps, int kind, Vec3 pos, Vec3 vel, float 
     return 1;
 }
 
+/* Public entry for sprites only: a projectile needs an owner and has no life, so it must go
+ * through particles_fire_cannon / rocket. */
 int particles_spawn(ParticleSystem *ps, int kind, Vec3 pos, Vec3 vel, float scale)
 {
     if (kind != PK_DUST && kind != PK_SMOKE && kind != PK_FIRE)
@@ -97,6 +134,9 @@ int particles_spawn(ParticleSystem *ps, int kind, Vec3 pos, Vec3 vel, float scal
     return spawn_sprite(ps, kind, pos, vel, scale, 1.0f);
 }
 
+/* n puffs of dust around pos: random offset of +-scale metres, thrown up and sideways a little
+ * (on top of vel, e.g. the backwash of a wheel). Starts 0.3 m above pos so it is not born inside
+ * the ground and immediately clamped. */
 void particles_dust(ParticleSystem *ps, Vec3 pos, Vec3 vel, float scale, int n)
 {
     int i;
@@ -105,6 +145,11 @@ void particles_dust(ParticleSystem *ps, Vec3 pos, Vec3 vel, float scale, int n)
                      v3(vel.x + srnd(ps) * 1.5f, vel.y + rnd(ps) * 1.5f, vel.z + srnd(ps) * 1.5f), scale, 1.0f);
 }
 
+/* An explosion is a recipe of sprites, bigger with 'power' (1 = a rocket warhead):
+ *  - a fire ball: many fire sprites flung out in random directions, biased upwards;
+ *  - smoke: slower, larger, dark sprites that will rise on their own heat;
+ *  - if the blast is close to the ground, a ring of dust thrown out sideways.
+ * The sprites then behave by themselves (buoyancy, drag, fading): no animation is scripted. */
 void particles_explosion(ParticleSystem *ps, Vec3 pos, float power)
 {
     int i, nf = (int)(12.0f * power) + 4, ns = (int)(9.0f * power) + 3, nd = (int)(8.0f * power) + 2;
@@ -131,7 +176,10 @@ void particles_explosion(ParticleSystem *ps, Vec3 pos, float power)
     }
 }
 
-/* a projectile: if the array is full it takes the place of the sprite that has the least life left */
+/* Makes a projectile. A projectile must NEVER be lost (a missing rocket would be a gameplay bug,
+ * a missing puff of smoke would not), so when the array is full it takes the place of the sprite
+ * that has the least life left, i.e. the one about to vanish anyway. Only if the array were full of
+ * projectiles would the shot be refused. */
 static int spawn_projectile(ParticleSystem *ps, int kind, Vec3 pos, Vec3 vel, int owner)
 {
     Particle *p = (Particle *)da_push(&ps->a);
@@ -161,11 +209,15 @@ static int spawn_projectile(ParticleSystem *ps, int kind, Vec3 pos, Vec3 vel, in
     return 1;
 }
 
+/* vel is the full world velocity at launch (muzzle velocity plus the shooter's own velocity).
+ * owner is the object id of the shooter: its own rounds cannot hit it. */
 int particles_fire_cannon(ParticleSystem *ps, Vec3 pos, Vec3 vel, int owner)
 {
     return spawn_projectile(ps, PK_CANNON, pos, vel, owner);
 }
 
+/* Same as the cannon, but the rocket starts its motor (burn time from the kind table) and, while it
+ * burns, leaves the fire trail: see step_projectile(). */
 int particles_fire_rocket(ParticleSystem *ps, Vec3 pos, Vec3 vel, int owner)
 {
     return spawn_projectile(ps, PK_ROCKET, pos, vel, owner);
@@ -174,6 +226,12 @@ int particles_fire_rocket(ParticleSystem *ps, Vec3 pos, Vec3 vel, int owner)
 /* ------------------------------------------------------------------ */
 /* physics                                                             */
 
+/* What a projectile does when it hits something: damage, and an effect that fits. The effect is
+ * placed 0.3 m out along the surface normal so it starts outside the surface that was hit.
+ *  - cannon round: 25 damage to an object, a spark (small short fire sprite), dust on the ground
+ *    or a puff of smoke on an object;
+ *  - rocket: 300 damage direct hit plus blast damage to everything near (objects_splash), a full
+ *    explosion, and six lumps of dirt thrown out along the normal. */
 static void impact(ParticleSystem *ps, const Particle *pr, const WorldHit *h)
 {
     Vec3 at = v3_add(h->point, v3_scale(h->normal, 0.3f)), v;
@@ -204,6 +262,20 @@ static void impact(ParticleSystem *ps, const Particle *pr, const WorldHit *h)
     }
 }
 
+/* One physics step of a dust / smoke / fire sprite.
+ *
+ * Forces, in order:
+ *  1. Gravity, or for a hot gas BUOYANCY instead: a parcel of gas at temperature Tp inside air at
+ *     Ta has density ratio Ta/Tp (same pressure), so the net acceleration is g * (Tp/Ta - 1) upwards.
+ *     That is positive while the gas is hotter than the air (smoke rises) and shrinks to 0 as the
+ *     gas cools towards the air temperature, which makes plumes slow down and spread at height.
+ *  2. Drag against the AIR (velocity relative to the wind): a = -dragk * rho * |v| * v. Light, large
+ *     things (dust, smoke) have a high dragk and stop moving quickly.
+ *     The drag is applied "implicitly": v_new = v / (1 + k), with k = dragk * rho * |v| * dt. The
+ *     simple explicit way (v -= k * v) overshoots and flips the velocity if k > 1, i.e. if the step
+ *     or the drag is large; the implicit form is stable for ANY step and any drag.
+ * Then the ground: a sprite never goes below the terrain (+0.2 m); it loses its downward speed and
+ * some sliding speed, so dust settles and rolls a little instead of sinking through the map. */
 static void step_sprite(ParticleSystem *ps, Particle *p, float dt)
 {
     float rho, ta, k, speed, gh;
@@ -232,7 +304,19 @@ static void step_sprite(ParticleSystem *ps, Particle *p, float dt)
     }
 }
 
-/* returns 1 if the projectile is gone */
+/* One physics step of a projectile; returns 1 if it is gone (hit something or left the world).
+ *
+ * Rocket: while the motor burns it adds 'thrust' (600 m/s^2) along the current flight direction
+ * for 1.1 s, then it coasts and drops like a stone with drag. A cannon round just flies.
+ * Gravity and implicit drag are as in step_sprite (a round has a small dragk so it keeps its speed;
+ * its drag grows with the SQUARE of the speed, so it loses speed fastest right after it leaves the
+ * barrel, as real shells do).
+ *
+ * The hit test uses the whole path of this step (p0 -> p1), never only the end point: at 800 m/s a
+ * step is 13 m long, longer than a truck. If something is hit, the projectile is removed here and
+ * impact() makes the effect; the rest of the path is not flown.
+ * The rocket's fire trail is spawned along the path, spaced evenly, so it is continuous at any speed
+ * and not a row of dots at the end positions only. */
 static int step_projectile(ParticleSystem *ps, Particle *p, float dt)
 {
     const KindDef *kd = &KD[p->kind];
@@ -277,6 +361,16 @@ static int step_projectile(ParticleSystem *ps, Particle *p, float dt)
     return 0;
 }
 
+/* Advances every particle by one fixed step.
+ *
+ * Two details matter here:
+ *  - The loop runs BACKWARDS so that removing a dead particle (swap with the last one) never
+ *    skips an element: the one swapped in came from the end, which has either been processed
+ *    already or was spawned during this very step (and then simply waits for the next step).
+ *  - Particles are updated on a COPY (tmp). Updating can spawn new particles (a trail, an impact
+ *    effect), which may reallocate the array and invalidate pointers into it; the copy stays valid,
+ *    and it is written back by index afterwards. New particles are appended at the end, so they are
+ *    first updated in the NEXT step, which is what we want (age 0 on their first drawn frame). */
 void particles_update(ParticleSystem *ps, float dt)
 {
     int i;
@@ -308,10 +402,17 @@ void particles_update(ParticleSystem *ps, float dt)
 
 #ifndef TERRAIN_NO_GL
 
+/* Sprites are drawn as discs made of triangles: the centre vertex has the particle's alpha and the
+ * rim vertices have alpha 0, so with smooth shading the disc fades from the middle to nothing and
+ * looks like a soft ball without needing a texture (textures are slow on software renderers such
+ * as AROS). The number of sides depends on how big the sprite is on screen (4 for a speck, 8 for a
+ * big cloud), so small sprites cost almost nothing. The unit-circle points are computed once. */
 static float g_cs[3][9][2];          /* unit circle points for 4, 6 and 8 sides */
 static int g_cs_ready = 0;
 static const int SIDES[3] = { 4, 6, 8 };
 
+/* Fills the circle table once: for each of the 4, 6 and 8 sided discs the points lie at angles
+ * 360 * i / sides + 22.5 degrees (0.3927 rad); the last point repeats the first to close the disc. */
 static void cs_init(void)
 {
     int s, i;
@@ -324,6 +425,10 @@ static void cs_init(void)
     g_cs_ready = 1;
 }
 
+/* Draws all sprites of one kind (called once per kind to control the order: see particles_draw).
+ * Each sprite faces the camera: its disc is built from the camera's right and up vectors, which is
+ * the simplest "billboard". 'focal' converts a size in metres to pixels at a distance, to choose the
+ * level of detail and to skip sprites smaller than a pixel. */
 static void draw_sprites(const ParticleSystem *ps, int kind, const TerrainView *v, float max_dist, float focal)
 {
     const KindDef *kd = &KD[kind];
@@ -336,8 +441,8 @@ static void draw_sprites(const ParticleSystem *ps, int kind, const TerrainView *
         if (p->kind != kind)
             continue;
         d = v3_sub(p->pos, v->eye);
-        z = v3_dot(d, v->fwd);
-        u = p->age / p->life;
+        z = v3_dot(d, v->fwd);                           /* distance along the view direction */
+        u = p->age / p->life;                            /* 0 = just born, 1 = about to die */
         r = p->size0 + (p->size1 - p->size0) * u;
         if (z < -r || z > max_dist)
             continue;
@@ -346,7 +451,7 @@ static void draw_sprites(const ParticleSystem *ps, int kind, const TerrainView *
         if (px < 0.6f)
             continue;
         s = px < 4.0f ? 0 : (px < 14.0f ? 1 : 2);
-        f = u * 8.0f; if (f > 1.0f) f = 1.0f;            /* quick fade in, then fade out */
+        f = u * 8.0f; if (f > 1.0f) f = 1.0f;            /* quick fade in (first 12 % of the life), then fade out */
         al = kd->alpha * f * (1.0f - u);
         if (al < 0.02f)
             continue;
@@ -369,6 +474,18 @@ static void draw_sprites(const ParticleSystem *ps, int kind, const TerrainView *
     }
 }
 
+/* Draws the whole particle system. Call after the opaque scene (terrain, objects, aircraft).
+ *
+ * Order matters:
+ *  1. Projectiles first: opaque GL_LINES that write the depth buffer, so terrain and buildings hide
+ *     them correctly. The line runs from the particle's position back along its velocity, so it
+ *     "trails" behind the head (3 m yellow for a cannon round, 9 m grey for a rocket).
+ *  2. Sprites last, with blending on and depth WRITES off (depth testing stays on, so they are still
+ *     hidden by anything in front). Without depth writes, overlapping transparent discs blend with
+ *     each other instead of cutting holes in one another. They are not sorted by distance (too
+ *     expensive for 4000 particles); the fixed order dust -> smoke -> fire puts bright fire on top of
+ *     the dark smoke, which is right for explosions and hides most sorting errors.
+ * Lighting and culling are switched off for particles and restored afterwards. */
 void particles_draw(const ParticleSystem *ps, const TerrainView *v, float max_dist)
 {
     int i, kind;

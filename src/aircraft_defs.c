@@ -4,6 +4,10 @@
  * add a def here. Body axes: x right, y up, z back. */
 #include "flight.h"
 
+/* The initialiser is positional: the values follow the field order of AircraftDef in flight.h (names
+ * first, then mass and aerodynamics, handling, geometry, and last the gun and rocket positions), so
+ * keep that order when adding a def. Positions are in body axes, metres, origin at the centre of
+ * gravity, +x right, +y up, +z BACK (the nose is at negative z). */
 const AircraftDef DEF_G91Y = {
     "FIAT G.91Y",
     "aircraft/g91y.obj",
@@ -22,7 +26,7 @@ const AircraftDef DEF_G91Y = {
     18.1f,          /* wing area m^2 */
     24240.0f,       /* dry thrust N: 2 x J85-GE-13A 12.12 kN */
     36300.0f,       /* afterburner thrust N: 2 x 18.15 kN */
-    2,
+    2,              /* number of nozzles (afterburner flames are drawn at each) */
     {   {-0.27f, -0.06f, 5.83f },       /* left nozzle exit */
         { 0.27f, -0.06f, 5.83f } },     /* right nozzle exit */
     0.24f,          /* nozzle radius */
@@ -38,11 +42,11 @@ const AircraftDef DEF_G91Y = {
     1.0f,           /* max pitch rate rad/s */
     0.35f,          /* yaw rate rad/s */
     7.0f,           /* g limit */
-    3,
+    3,              /* wheels; the order matters: nose, left main, right main (flight.c relies on it) */
     {   { 0.00f, -1.55f, -2.72f },     /* nose wheel */
         {-1.38f, -1.55f,  0.72f },     /* left main */
         { 1.38f, -1.55f,  0.72f } },   /* right main */
-    9,
+    9,              /* crash points: touching the ground or a solid object with any of these is a crash */
     {   { 0.00f,  0.15f, -5.30f },     /* nose tip */
         {-4.50f, -0.43f,  2.80f },     /* left wing tip */
         { 4.50f, -0.43f,  2.80f },     /* right wing tip */

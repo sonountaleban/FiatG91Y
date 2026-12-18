@@ -3,6 +3,8 @@
 #ifndef PLAT_H
 #define PLAT_H
 
+/* The keys the game uses. They are abstract ids: plat.c maps the real keys to them, so game code never
+ * includes SDL. To use another key, add an id here and a line in key_from_scancode() in plat.c. */
 typedef enum KeyId {
     KEY_ESC,
     KEY_SPACE,
@@ -37,6 +39,8 @@ typedef enum KeyId {
 #define JOY_MAX_AXES    6
 #define JOY_MAX_BUTTONS 12
 
+/* Input state, filled by plat_poll() once per frame. "down" = held now, "pressed" = went down since the
+ * last poll (see plat.c). Joystick axes are -1..1; buttons are numbered from 0. */
 typedef struct Input {
     int quit;
     int resized;

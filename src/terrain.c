@@ -1,3 +1,22 @@
+/* terrain.c - the ground: a seeded heightmap, its files, and a quadtree level-of-detail mesh.
+ *
+ * The module has five jobs, in this order in the file:
+ *  1. GENERATE a map from a seed with layered value noise (gen_height). The same seed always gives the
+ *     same map, so a map can be re-created instead of shipped.
+ *  2. STORE it as 4096 x 4096 16-bit samples, and build a "pyramid" (per quadtree block: lowest and
+ *     highest sample and a geometric error) that the level of detail needs.
+ *  3. SAVE / LOAD it (the simple JSMP binary file) and export a greyscale BMP.
+ *  4. ANSWER height questions for the physics (terrain_height). These always read the full-resolution
+ *     samples, never the simplified mesh on screen, so physics does not depend on the camera.
+ *  5. CHOOSE and BUILD the triangles to draw each frame: a quadtree of 4x4-cell blocks (32 triangles
+ *     each) is split where the ground would look wrong at the current distance, until a pixel-error
+ *     threshold is satisfied; a slow controller then moves that threshold so the triangle count stays
+ *     near the target of the chosen detail level.
+ *
+ * Why a LOD at all: the map is 409.6 km square; drawing it at full resolution would mean 33 million
+ * triangles. The target is 2000-5000 on screen, which a software renderer (AROS) can manage.
+ * The terrain is drawn from plain arrays (pos / normal / colour per triangle) with vertex arrays, with
+ * no textures: the colour of each triangle is computed from the ground itself (tri_colour). */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -10,19 +29,24 @@
 typedef unsigned char  U8;
 typedef unsigned short U16;
 
-#define M32 0xFFFFFFFFUL
-#define HALFN (TERRAIN_N / 2)
+#define M32 0xFFFFFFFFUL                /* the hash works in 32 bits, also where unsigned long has 64:
+                                         * masking keeps the generated map identical on every platform */
+#define HALFN (TERRAIN_N / 2)           /* sample index of the middle of the map (world x = z = 0) */
 #define KEEP_FACTOR 1.43f               /* 1 / 0.7: hysteresis for blocks split last frame */
 
+/* One block of the quadtree for the CURRENT frame (the pool of nodes is rebuilt every frame).
+ * A block at 'level' covers 4 * 2^level cells; bx, bz are its block coordinates at that level. */
 typedef struct TerrainNode {
     int   first;                 /* index of the first of 4 children, -1 = leaf */
     short level, bx, bz;
-    U8    vis, mark;
+    U8    vis, mark;             /* vis: inside the view and the range; mark: temporary flag while splitting */
     float key;                   /* screen-space error in pixels */
 } TerrainNode;
 
-static const Terrain *g_cur = NULL;
+static const Terrain *g_cur = NULL;     /* the terrain the physics reads (terrain_make_current) */
 
+/* Quality tables, one entry per detail level LOW, MED, HIGH, MAX. The pixel limits are the starting
+ * point of the controller in terrain_select(); the triangle targets are what it steers towards. */
 static const char *DETAIL_NAME[TERRAIN_DETAILS] = { "LOW", "MED", "HIGH", "MAX" };
 static const int   DETAIL_TRIS[TERRAIN_DETAILS] = { 2000, 3000, 4000, 5000 };      /* soft targets */
 static const int   DETAIL_LIMIT[TERRAIN_DETAILS] = { 4000, 6000, 8000, TERRAIN_MAX_TRIS };
@@ -36,6 +60,8 @@ static const float RANGE_DIST[TERRAIN_RANGES] = { 16000.0f, 32000.0f, 64000.0f, 
 /* ------------------------------------------------------------------ */
 /* noise                                                               */
 
+/* Integer hash of a lattice point and the seed (multiply / xor-shift mixing). Returns 32 random-looking
+ * bits: the same inputs always give the same output, which is what makes a map reproducible. */
 static unsigned long hash2(long x, long y, unsigned long seed)
 {
     unsigned long h = ((unsigned long)x * 374761393UL) & M32;
@@ -47,12 +73,17 @@ static unsigned long hash2(long x, long y, unsigned long seed)
     return h & M32;
 }
 
+/* Pseudo-random value 0..1 at an integer lattice point (16 bits of the hash). */
 static float lattice(long x, long y, unsigned long seed)
 {
     return (float)(hash2(x, y, seed) & 0xFFFFUL) * (1.0f / 65535.0f);
 }
 
-/* smooth value noise, 0..1, any sign of x, y */
+/* Smooth value noise, 0..1, for any sign of x, y: the four lattice values around the point are blended
+ * with a smoothstep (3t^2 - 2t^3), so the result is continuous with no visible grid. The floor must be
+ * a true floor: a plain (long) cast rounds towards zero, which is wrong for negative coordinates;
+ * the earlier noise was only valid for positive ones and produced 2500 m cliffs on the larger maps
+ * (fixed in patch 31). */
 static float vnoise(float x, float y, unsigned long seed)
 {
     long xi = (long)x, yi = (long)y;
@@ -70,6 +101,9 @@ static float vnoise(float x, float y, unsigned long seed)
     return (a + (b - a) * fx) + ((c + (d - c) * fx) - (a + (b - a) * fx)) * fy;
 }
 
+/* Fractal noise: 'oct' octaves of vnoise, each at twice the frequency and half the amplitude of the
+ * one before, divided by the total amplitude so the result stays in 0..1. Low octaves make the broad
+ * shape, high octaves the fine detail. Each octave is shifted and re-seeded so they do not line up. */
 static float fbm(float x, float y, int oct, unsigned long seed)
 {
     float sum = 0.0f, amp = 1.0f, tot = 0.0f;
@@ -84,6 +118,17 @@ static float fbm(float x, float y, int oct, unsigned long seed)
     return sum / tot;
 }
 
+/* Height in metres at world x, z, from the seed; the map generator calls it for every sample.
+ * Layers, from big to small (each noise has its own wavelength in metres and its own seed offset):
+ *   hills   : a 16 km mask picks where hills exist (smoothstep of the noise), a 5 km noise varies
+ *             their height (a few hundred metres); most of the map is flat desert with hills, as asked;
+ *   rolling : gentle 30 m swells (3 km);
+ *   mount   : mountain ranges only where a 30 km mask is high; "ridged" noise (r = 1 - |2n - 1| makes
+ *             sharp crests, cubed to make narrow peaks) up to about 2500 m;
+ *   dunes   : +-7 m ripples (500 x 900 m) for the sandy look.
+ * Finally the whole sum is multiplied by 'flat', which is 0 within 500 m of the runway strip and rises
+ * smoothly to 1 at 5 km, so the airfield is dead flat at height 0 and the land grows out of it. The sample
+ * coordinates are shifted by 70000 m before the noise (only moves the pattern). */
 static float gen_height(float x, float z, unsigned long seed)
 {
     float px = x + 70000.0f, pz = z + 70000.0f;
@@ -114,6 +159,8 @@ static float gen_height(float x, float z, unsigned long seed)
 /* ------------------------------------------------------------------ */
 /* map storage, pyramid                                                */
 
+/* Raw sample at integer indices, clamped to the map: outside the map the edge height continues, so
+ * neighbour lookups at the border need no special cases. */
 static int hget(const Terrain *t, long x, long z)
 {
     if (x < 0) x = 0;
@@ -125,6 +172,9 @@ static int hget(const Terrain *t, long x, long z)
 
 static int iabs(int a) { return a < 0 ? -a : a; }
 
+/* The "pyramid" holds, for every block of every quadtree level, the lowest and highest sample
+ * (hmin / hmax: they give the block a 3D box for the view test) and a geometric error (err). Level 0
+ * has 1024 x 1024 blocks of 4x4 cells, level 10 has one block for the whole map. */
 static void pyramid_free(Terrain *t)
 {
     int l;
@@ -134,6 +184,14 @@ static void pyramid_free(Terrain *t)
     }
 }
 
+/* Builds the pyramid once after the map exists. Level 0: min and max over the 5x5 samples of each block
+ * (a block of 4x4 cells has 5x5 corner samples, neighbours share their edge samples). Higher levels:
+ * min / max / error of the four children, plus the error made by using a coarse block instead of its
+ * children: for every coarse cell (stride s samples) the real height of its centre and of the middle of
+ * its four edges is compared with the height the coarse triangles give there (the average of the two
+ * corners the coarse edge or the chosen diagonal passes through); the largest difference, in sample
+ * units, is the block's error. The diagonal choice mirrors emit_leaf (checkerboard). The error only
+ * ever grows going up (max with the children), so a coarse block is never judged better than its parts. */
 static int pyramid_build(Terrain *t)
 {
     int l, bx, bz, n, i, j, k, m;
@@ -211,6 +269,8 @@ static int pyramid_build(Terrain *t)
     return 1;
 }
 
+/* Allocates the per-frame working memory once: the node pool, the heap, the triangle arrays (the 'cap'
+ * leaves room for one block past the hard limit) and the two split-memory hash tables. */
 static int work_alloc(Terrain *t)
 {
     int cap = TERRAIN_MAX_TRIS + TERRAIN_NODE_TRIS;
@@ -225,6 +285,7 @@ static int work_alloc(Terrain *t)
     return t->pool && t->heap && t->pos && t->nrm && t->col && t->leaf && t->seen && t->seen_prev;
 }
 
+/* Frees everything and clears the struct, so freeing twice is harmless. */
 void terrain_free(Terrain *t)
 {
     if (g_cur == t) g_cur = NULL;
@@ -234,6 +295,9 @@ void terrain_free(Terrain *t)
     memset(t, 0, sizeof(*t));
 }
 
+/* Common start of terrain_generate and terrain_load: allocates the sample array and working memory
+ * and sets the defaults (detail MAX, range VERY FAR, controller scale 1). scale converts a 16-bit
+ * sample (0..65535) to metres (0..TERRAIN_MAX_H). */
 static int terrain_init_common(Terrain *t, unsigned long seed)
 {
     memset(t, 0, sizeof(*t));
@@ -250,6 +314,8 @@ static int terrain_init_common(Terrain *t, unsigned long seed)
     return 1;
 }
 
+/* Creates the whole map from the seed (a few seconds on a PC: 16.7 million samples of noise), then the
+ * pyramid. Heights are rounded to the nearest 16-bit sample. Returns 1 on success. */
 int terrain_generate(Terrain *t, unsigned long seed)
 {
     int ix, iz;
@@ -268,19 +334,26 @@ int terrain_generate(Terrain *t, unsigned long seed)
 /* ------------------------------------------------------------------ */
 /* files                                                               */
 
+/* Little-endian 32-bit read / write, byte by byte, so the files are identical whatever the CPU's byte
+ * order or the size of unsigned long. */
 static void put32(U8 *p, unsigned long v)
 {
     p[0] = (U8)(v & 255UL); p[1] = (U8)((v >> 8) & 255UL);
     p[2] = (U8)((v >> 16) & 255UL); p[3] = (U8)((v >> 24) & 255UL);
 }
+/* Reads a little-endian 32-bit value from the map file header. Assembling it byte by byte gives the
+ * same result on every machine, whatever its endianness or alignment rules. */
 static unsigned long get32(const U8 *p)
 {
     return (unsigned long)p[0] | ((unsigned long)p[1] << 8) | ((unsigned long)p[2] << 16)
          | ((unsigned long)p[3] << 24);
 }
 
-/* "JSMP", version 1, width, height, cell (mm), max height (mm), seed, reserved: 32 bytes,
- * then width*height little-endian 16-bit heights, row after row (z increasing). */
+/* Saves the map in the JSMP format:
+ *   32-byte header: "JSMP", version 1, width, height, cell size in millimetres, maximum height in
+ *   millimetres, seed, 8 reserved bytes (all 32-bit little-endian), then width*height little-endian
+ *   16-bit heights, row after row (z increasing). One row is written at a time to keep memory low.
+ * The pyramid is not stored: it is rebuilt on load in a fraction of a second. */
 int terrain_save(const Terrain *t, const char *path)
 {
     FILE *f;
@@ -313,6 +386,9 @@ int terrain_save(const Terrain *t, const char *path)
     return ok;
 }
 
+/* Loads a JSMP file. The header must match this build exactly (size, cell size, maximum height):
+ * a map made for another size or scale is refused instead of being drawn wrongly, which is why old
+ * 25 m / 50 m map files stop loading. Returns 1 on success; t is left empty on failure. */
 int terrain_load(Terrain *t, const char *path)
 {
     FILE *f = fopen(path, "rb");
@@ -346,6 +422,10 @@ int terrain_load(Terrain *t, const char *path)
     return 1;
 }
 
+/* Writes an 8-bit greyscale bitmap of the map (the top 8 bits of each height, so white = 2500 m) for
+ * looking at the map in any image viewer. A BMP stores rows bottom-up and each pixel is a palette
+ * index; the palette is a plain grey ramp. 4096 is a multiple of 4, so no row padding is needed.
+ * The first image row is z = 0 (north), because the rows are written from the last z to the first. */
 int terrain_save_bmp(const Terrain *t, const char *path)
 {
     FILE *f;
@@ -385,8 +465,13 @@ int terrain_save_bmp(const Terrain *t, const char *path)
 /* ------------------------------------------------------------------ */
 /* ground height for the physics                                       */
 
+/* Tells terrain_height() which map to read (the game has one; the tests may have several). */
 void terrain_make_current(const Terrain *t) { g_cur = t; }
 
+/* Height in metres at world x, z: bilinear-style interpolation inside the cell, done on the SAME
+ * triangles the mesh uses at level 0 (the diagonal alternates in a checkerboard, so is tested with
+ * (ix + iz) & 1). A plane through three corners instead of a bilinear patch means an aircraft wheel and
+ * a drawn full-detail triangle agree exactly. Outside the map the position is clamped to the edge. */
 static float height_at(const Terrain *t, float x, float z)
 {
     float u, v, fx, fz, h00, h10, h01, h11;
@@ -412,6 +497,7 @@ static float height_at(const Terrain *t, float x, float z)
     return (h11 + (h01 - h11) * (1.0f - fx) + (h10 - h11) * (1.0f - fz)) * t->scale;
 }
 
+/* The function the rest of the game calls (through world_ground_height). */
 float terrain_height(float x, float z)
 {
     return height_at(g_cur, x, z);
@@ -420,6 +506,8 @@ float terrain_height(float x, float z)
 /* ------------------------------------------------------------------ */
 /* quality                                                             */
 
+/* Setters and name / number lookups for the four detail levels and ranges (indices are clamped, so a
+ * bad index can never read outside the tables). */
 void terrain_set_detail(Terrain *t, int d)
 {
     int nd = (int)m_clampf((float)d, 0.0f, (float)(TERRAIN_DETAILS - 1));
@@ -438,7 +526,8 @@ float terrain_range_dist(int r) { return RANGE_DIST[(int)m_clampf((float)r, 0.0f
 /* ------------------------------------------------------------------ */
 /* quadtree selection                                                  */
 
-/* box: minx, maxx, miny, maxy, minz, maxz (metres) */
+/* World-space bounding box of a block, from its position and the stored lowest / highest sample.
+ * box: minx, maxx, miny, maxy, minz, maxz (metres) */
 static void node_box(const Terrain *t, int level, int bx, int bz, float *b)
 {
     long span = (long)TERRAIN_BLOCK << level;
@@ -451,6 +540,8 @@ static void node_box(const Terrain *t, int level, int bx, int bz, float *b)
     b[5] = (float)((long)(bz + 1) * span - HALFN) * TERRAIN_CELL;
 }
 
+/* Distance from a point to the interval [lo, hi] on one axis (0 if inside); combined over the three
+ * axes it is the distance from the eye to the nearest point of the box. */
 static float axis_dist(float lo, float hi, float p)
 {
     if (p < lo) return lo - p;
@@ -458,7 +549,15 @@ static float axis_dist(float lo, float hi, float p)
     return 0.0f;
 }
 
-/* visible? and the pixel error of the block; both from the view */
+/* Decides whether a block matters this frame, and how much it would hurt to draw it coarsely.
+ * Returns 0 (skip it) when the box is farther than the view range, or entirely outside the view
+ * pyramid (tested with a sphere around the box against the four side planes, using a field of view 8 %
+ * wider than the real one so blocks do not pop at the screen edge). When the eye is inside the box the
+ * view test is skipped, because the box is then certainly visible.
+ * *key is the block's error in PIXELS: the geometric error from the pyramid (in metres) times the
+ * focal length in pixels divided by the distance to the box, the usual "screen-space error" of
+ * terrain LOD. 4 % of the cell width is added so that flat ground near the eye is not left as one huge
+ * triangle, and the distance is never taken below 5 m so the key stays finite. */
 static int node_eval(const Terrain *t, const TerrainView *v, int level, int bx, int bz, float *key)
 {
     float b[6], dx, dy, dz, d, cx, cy, cz, r, zc, xr, yu, th, tv, sh, sv, e, cellw;
@@ -497,11 +596,16 @@ static int node_eval(const Terrain *t, const TerrainView *v, int level, int bx, 
     return 1;
 }
 
+/* Unique non-zero number for a block (level, bx, bz packed into one integer); 0 is reserved for
+ * "empty slot" in the hash tables below. bx and bz fit in 12 bits (at most 1024 blocks per side). */
 static unsigned long node_id(int level, int bx, int bz)
 {
     return ((unsigned long)level << 24) | ((unsigned long)bz << 12) | (unsigned long)bx | 0x10000000UL;
 }
 
+/* "Split memory": a small open-addressing hash table (linear probing) holding the ids of the blocks
+ * that were split. Two tables alternate: 'seen' is filled during this frame, 'seen_prev' is last
+ * frame's, which biased_key() consults. */
 static int seen_has(const unsigned long *tab, unsigned long id)
 {
     unsigned long i = (id * 2654435761UL) & (TERRAIN_SEEN - 1);
@@ -512,6 +616,8 @@ static int seen_has(const unsigned long *tab, unsigned long id)
     return 0;
 }
 
+/* Inserts an id into the set (open addressing, linear probing, multiplicative hash). The table is a
+ * power of two in size and is cleared every frame, so lookups stay O(1) and nothing is ever deleted. */
 static void seen_add(unsigned long *tab, unsigned long id)
 {
     unsigned long i = (id * 2654435761UL) & (TERRAIN_SEEN - 1);
@@ -519,12 +625,16 @@ static void seen_add(unsigned long *tab, unsigned long id)
     tab[i] = id;
 }
 
-/* a block that was split last frame is allowed to be worse than the threshold by 30% before it merges */
+/* Hysteresis: a block that was split last frame has its error multiplied by 1.43 (= 1 / 0.7), i.e. it
+ * stays split until its error falls to 70 % of the threshold. Without it, a block whose error sits
+ * right at the threshold would split and merge on alternate frames, which shows as flickering. */
 static float biased_key(const Terrain *t, int level, int bx, int bz, float key)
 {
     return seen_has(t->seen_prev, node_id(level, bx, bz)) ? key * KEEP_FACTOR : key;
 }
 
+/* Binary max-heap of node ids ordered by key, so the block with the biggest error is always split
+ * first: when the triangle budget ends the splitting, the worst-looking blocks have been fixed. */
 static void heap_push(Terrain *t, int id)
 {
     int i = t->nheap++, p;
@@ -537,6 +647,8 @@ static void heap_push(Terrain *t, int id)
     t->heap[i] = id;
 }
 
+/* Removes and returns the node with the largest key: take the root, move the last element to the
+ * root and sift it down towards the larger child. */
 static int heap_pop(Terrain *t)
 {
     int top = t->heap[0], last, i = 0, c;
@@ -551,7 +663,9 @@ static int heap_pop(Terrain *t)
     return top;
 }
 
-/* deepest existing node that covers block (bx,bz) of 'level', or a coarser leaf */
+/* Finds the node for block (bx, bz) of 'level' by walking down from the root, using the bits of the
+ * block coordinates to pick the child at each step. If the tree is not that deep there (the area is
+ * drawn coarser), the coarser leaf that covers it is returned. */
 static int find_node(const Terrain *t, int level, int bx, int bz)
 {
     int id = 0, sh;
@@ -562,7 +676,8 @@ static int find_node(const Terrain *t, int level, int bx, int bz)
     return id;
 }
 
-/* neighbour in direction d (0 = -x, 1 = +x, 2 = -z, 3 = +z) or -1 outside the map */
+/* Neighbour block in direction d (0 = -x, 1 = +x, 2 = -z, 3 = +z) as found by find_node, or -1 at the
+ * edge of the map. */
 static int find_neighbour(const Terrain *t, const TerrainNode *n, int d)
 {
     int bx = n->bx + (d == 1) - (d == 0), bz = n->bz + (d == 3) - (d == 2);
@@ -572,6 +687,10 @@ static int find_neighbour(const Terrain *t, const TerrainNode *n, int d)
 
 #define MAXTODO 48
 
+/* Splitting a block next to a block that is COARSER by one level would leave a two-level difference
+ * and open a crack between them, so the coarse neighbour must be split as well (and, in turn, its own
+ * coarse neighbours). collect() gathers that chain into 'todo' (marking nodes so none is added twice).
+ * Returns 0 if the chain is longer than MAXTODO, in which case the split is not done at all. */
 static int collect(Terrain *t, int id, int *todo, int *n)
 {
     TerrainNode *nd = &t->pool[id];
@@ -589,6 +708,7 @@ static int collect(Terrain *t, int id, int *todo, int *n)
     return 1;
 }
 
+/* How many of the four children of a node are visible: the triangle cost of splitting it. */
 static int child_count_vis(const Terrain *t, const TerrainView *v, const TerrainNode *nd)
 {
     int q, c = 0;
@@ -598,6 +718,9 @@ static int child_count_vis(const Terrain *t, const TerrainView *v, const Terrain
     return c;
 }
 
+/* Splits a leaf: allocates its four children in the pool, evaluates them, remembers the split for the
+ * next frame's hysteresis, and queues every visible child that is still above the threshold (level 0
+ * blocks cannot be split any further). */
 static void do_split(Terrain *t, const TerrainView *v, int id, float thr)
 {
     TerrainNode *nd = &t->pool[id], *c;
@@ -620,7 +743,12 @@ static void do_split(Terrain *t, const TerrainView *v, int id, float thr)
 /* triangles                                                           */
 
 /* The colour depends only on the ground position (full-resolution height, slope and a smooth
- * noise), never on the LOD level, so a block that splits or merges keeps its colour. */
+ * noise), never on the LOD level, so a block that splits or merges keeps its colour.
+ * Recipe (all colours are sand and brown, as the project asks, no green): start from sand; blend
+ * towards a grey-brown rock with height (from 150 m, fully at 700 m); towards a paler rock above 1500 m
+ * (fully at 2400 m); and darker where the ground is steep (normal.y under 0.88). Finally two layers of
+ * smooth noise (90 m and 20 m wavelength, +-15 and +-5 levels) break up flat areas. The blends are in
+ * integer percent, so the result is the same on every machine. */
 static void tri_colour(const Terrain *t, U8 *col, float cx, float cz)
 {
     int cc[3], k, val, base;
@@ -661,6 +789,8 @@ static void tri_colour(const Terrain *t, U8 *col, float cx, float cz)
     col[3] = 255;
 }
 
+/* Appends one triangle: three positions, the flat face normal (flat shading: the same normal on all
+ * three vertices), and the colour looked up at the triangle's centre, repeated for the three vertices. */
 static void emit_tri(Terrain *t, Vec3 a, Vec3 b, Vec3 c)
 {
     int i = t->ntri;
@@ -676,6 +806,13 @@ static void emit_tri(Terrain *t, Vec3 a, Vec3 b, Vec3 c)
     t->ntri++;
 }
 
+/* Builds the 32 triangles of a leaf block (4 x 4 cells of 2^level samples each).
+ * Crack prevention: if a neighbour on one side is coarser, its edge has only half as many vertices as
+ * this block's edge. Each ODD vertex on that side is moved to the average of its two even neighbours
+ * (the position the coarse edge passes through), so both blocks use exactly the same line along the
+ * shared edge and no gap or T-junction shows (the "vertex snapping" of the project brief; no skirts).
+ * The diagonal of each cell alternates in a checkerboard (parity of the cell index at this level) so
+ * the surface has no preferred direction; height_at() uses the same rule. */
 static void emit_leaf(Terrain *t, const TerrainNode *nd)
 {
     float hv[TERRAIN_BLOCK + 1][TERRAIN_BLOCK + 1];     /* [j][i] */
@@ -715,6 +852,18 @@ static void emit_leaf(Terrain *t, const TerrainNode *nd)
     }
 }
 
+/* The per-frame LOD: decides which blocks to draw and builds their triangles (no OpenGL). Steps:
+ *  1. Swap the split-memory tables and start from the single root block (the whole map).
+ *  2. Greedy refinement: pop the block with the biggest pixel error from the heap; if it is below the
+ *     threshold 'thr' stop; otherwise split it together with the neighbours that must follow
+ *     (collect) if the triangle count stays within the emergency limit. When the best split does not
+ *     fit, stop altogether: skipping to a cheaper, worse one made the choice flip from frame to frame.
+ *  3. Walk the tree and emit the triangles of the visible leaves.
+ *  4. Controller: thr = pixel limit of the detail level x lod_scale. If the count is far above the
+ *     target lod_scale grows (coarser), if far below it shrinks (finer), by small steps; inside a dead
+ *     band it stays put, so a steady view always selects the same blocks (no flicker, even paused).
+ * The hard cap TERRAIN_MAX_TRIS is only a safety net; the soft targets 2000 / 3000 / 4000 / 5000 are
+ * what the controller aims at (a tight cap made blocks near the limit blink, which patch 30 fixed). */
 int terrain_select(Terrain *t, const TerrainView *v)
 {
     TerrainNode *r;
@@ -785,6 +934,8 @@ int terrain_select(Terrain *t, const TerrainView *v)
 }
 
 #ifndef TERRAIN_NO_GL
+/* Selects the blocks and draws all the triangles with three vertex arrays in one call (fast, and
+ * the fixed-function pipeline lights and fogs them). Returns the number of triangles. */
 int terrain_draw(Terrain *t, const TerrainView *v)
 {
     int n = terrain_select(t, v);

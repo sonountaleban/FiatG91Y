@@ -103,7 +103,7 @@ typedef struct Aircraft {
     int   stall_lock;              /* wing stalled, stick ignored until it recovers */
 } Aircraft;
 
-float aircraft_mass(const Aircraft *a);        /* empty mass + fuel */
+float aircraft_mass(const Aircraft *a);        /* total mass: empty + fuel + external stores + cannon rounds */
 void aircraft_init(Aircraft *a, const AircraftDef *def, Vec3 pos, float heading);
 void aircraft_step(Aircraft *a, const Controls *c, float dt);
 /* Column-major 4x4 model matrix (right, up, -fwd, pos) for glMultMatrixf. */

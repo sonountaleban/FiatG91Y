@@ -1,3 +1,20 @@
+/* flight.c - the flight model: forces, attitude control, engines, ground handling and crash tests.
+ *
+ * It is an "arcade-realistic" model: the FORCES are physical (lift, drag, thrust, weight, from air
+ * density, speed, wing area and the aircraft's data in AircraftDef), integrated with the real mass
+ * (which changes as fuel burns and rounds are fired), but the ATTITUDE is controlled directly, not
+ * through moments of inertia: the stick asks for an angle of attack (limited by the g limit) and the
+ * aircraft rotates towards it at a limited rate. That is far easier to fly with a keyboard and
+ * needs no inertia tensor or control-surface data, while still stalling, bleeding speed in turns,
+ * and climbing slower in hot thin air.
+ *
+ * One call of aircraft_step() is one fixed 60 Hz step: controls -> gear/flaps/throttle/chute logic ->
+ * air data -> lift and drag coefficients -> forces -> velocity -> attitude -> position -> ground
+ * contact -> telemetry for the HUD.
+ *
+ * Conventions: world +Y up, the nose points along -Z at heading 0; body axes x right, y up, z back;
+ * the orientation is stored as the orthonormal vectors fwd / up / right (fwd = up x right), not as
+ * Euler angles, so there is no gimbal lock and loops and rolls work in any attitude. */
 #include "flight.h"
 #include "atmos.h"
 #include "world.h"
@@ -8,6 +25,8 @@
 /* ------------------------------------------------------------------ */
 /* helpers                                                             */
 
+/* Converts a point given in body axes (e.g. a wheel or a gun muzzle from the AircraftDef) into a world
+ * position. Body z points back, so the component along the nose direction is -b.z. */
 Vec3 aircraft_point(const Aircraft *a, Vec3 b)
 {
     Vec3 p = a->pos;
@@ -17,6 +36,8 @@ Vec3 aircraft_point(const Aircraft *a, Vec3 b)
     return p;
 }
 
+/* Model matrix for drawing: column-major, the columns are the body axes in world space (right, up,
+ * back = -fwd) and the position, so the model's own coordinates (nose at -Z) land in the world. */
 void aircraft_matrix(const Aircraft *a, float m[16])
 {
     m[0] = a->right.x; m[1] = a->right.y; m[2] = a->right.z; m[3] = 0.0f;
@@ -26,7 +47,10 @@ void aircraft_matrix(const Aircraft *a, float m[16])
 }
 
 /* Rotate vector a towards vector b by ang: a' = a cos + b sin, b' = b cos - a sin.
- * pitch up = (fwd, up), roll right = (up, right), yaw right = (fwd, right). */
+ * pitch up = (fwd, up), roll right = (up, right), yaw right = (fwd, right).
+ * This turns the two vectors, both unit and perpendicular, about the third axis (the one that is
+ * not in the pair). Rotating the basis vectors directly, step after step, is what makes the attitude
+ * free of Euler angles. */
 static void rotate_pair(Vec3 *a, Vec3 *b, float ang)
 {
     float c = m_cos(ang), s = m_sin(ang);
@@ -36,6 +60,9 @@ static void rotate_pair(Vec3 *a, Vec3 *b, float ang)
     *b = nb;
 }
 
+/* Rounding errors accumulate when the basis is rotated 60 times a second, and the three vectors
+ * slowly stop being perpendicular and of length 1. This rebuilds them from fwd and up: keep fwd
+ * (normalised), recompute right = fwd x up, then up = right x fwd. */
 static void orthonormalize(Aircraft *a)
 {
     a->fwd = v3_norm(a->fwd);
@@ -43,6 +70,10 @@ static void orthonormalize(Aircraft *a)
     a->up = v3_cross(a->right, a->fwd);
 }
 
+/* Puts the aircraft at x,z of pos, parked on the ground with its wheels touching (the height is
+ * the ground height minus the lowest wheel offset), heading in radians (0 = north = -Z), engines
+ * off, gear down, flaps out (takeoff setting), full fuel and ammunition, no damage. Also the
+ * restart (R): every field is set here, so nothing of the previous flight survives. */
 void aircraft_init(Aircraft *a, const AircraftDef *def, Vec3 pos, float heading)
 {
     float lowest = 0.0f;
@@ -84,6 +115,8 @@ void aircraft_init(Aircraft *a, const AircraftDef *def, Vec3 pos, float heading)
     a->stall_lock = 0;
 }
 
+/* Ends the flight: remembers the reason (shown on the HUD), and freezes the aircraft in place.
+ * aircraft_step() does nothing once 'crashed' is set; only a restart clears it. */
 static void crash(Aircraft *a, const char *why)
 {
     if (a->crashed) return;
@@ -95,6 +128,18 @@ static void crash(Aircraft *a, const char *why)
 /* ------------------------------------------------------------------ */
 /* ground contact: wheels, friction, brakes, steering, crash tests     */
 
+/* Everything that happens when the aircraft meets the ground or an object. lift_frac = lift / weight:
+ * how much of the weight the wings carry, so (1 - lift_frac) is the share on the wheels ("weight
+ * on wheels"), which decides how much the tyres can brake, steer and hold the nose down.
+ *
+ * Wheels are not simulated as springs. Instead, in two passes, the aircraft is moved so that no wheel
+ * is below the ground: the lowest wheel pushes it up, the velocity component into the ground is
+ * removed, and the pitch and roll are nudged so the wheels all rest on the surface (nose and main
+ * wheels set the pitch, the two mains set the roll). It is stable, never bounces, and is cheap.
+ *
+ * Crash tests, in order: (1) any crash point (nose, wing tips, tail, belly...) below the ground or
+ * inside a solid object; (2) a wheel inside a solid object; (3) on the first touchdown, the landing is
+ * judged: sink rate, bank, nose-down pitch, sideways speed and ground speed must be within limits. */
 static void resolve_ground(Aircraft *a, const Controls *c, float dt, float lift_frac)
 {
     const AircraftDef *d = a->def;
@@ -103,7 +148,8 @@ static void resolve_ground(Aircraft *a, const Controls *c, float dt, float lift_
     int i, j, iter, was = a->on_ground, touching = 0;
     Vec3 p, n, fh, rh;
 
-    /* crash points: anything other than the wheels touching the ground or an object */
+    /* crash points: anything other than the wheels touching the ground or an object
+     * (5 cm of tolerance for the terrain's roughness; with the gear up, the belly points do the work) */
     for (j = 0; j < d->nhit; j++) {
         p = aircraft_point(a, d->hit[j]);
         if (world_ground_height(p.x, p.z) - p.y > 0.05f) { crash(a, "Hit the ground"); return; }
@@ -116,8 +162,9 @@ static void resolve_ground(Aircraft *a, const Controls *c, float dt, float lift_
 
     a->on_ground = 0;
     if (!a->gear_down || d->ngear < 3)
-        return;
+        return;                                     /* no wheels out: nothing to roll on */
 
+    /* two passes, because fixing the pitch moves the wheels and the roll fix then needs fresh numbers */
     for (iter = 0; iter < 2; iter++) {
         maxpen = -1.0e9f;
         for (i = 0; i < 3; i++) {
@@ -132,6 +179,8 @@ static void resolve_ground(Aircraft *a, const Controls *c, float dt, float lift_
         n = world_ground_normal(p.x, p.z);
 
         if (!was && iter == 0 && maxpen > 0.0f) {   /* first touchdown: check the landing */
+            /* limits: sink rate 5.5 m/s along the ground normal, bank 0.26 (about 15 degrees), nose
+             * pitched down more than 0.14 (about 8 degrees), sideways speed 7 m/s, ground speed 110 m/s */
             fh = v3_norm(v3(a->fwd.x, 0.0f, a->fwd.z));
             rh = v3_norm(v3(a->right.x, 0.0f, a->right.z));
             vh = m_sqrt(a->vel.x * a->vel.x + a->vel.z * a->vel.z);
@@ -144,13 +193,18 @@ static void resolve_ground(Aircraft *a, const Controls *c, float dt, float lift_
         }
 
         if (maxpen > 0.0f) {
+            /* lift out of the ground, and cancel the part of the velocity that points into it */
             a->pos.y += maxpen;                     /* lift out of the ground */
             vn = v3_dot(a->vel, n);
             if (vn < 0.0f)
                 a->vel = v3_sub(a->vel, v3_scale(n, vn));
         }
 
-        /* pitch: nose wheel vs the mains */
+        /* pitch: nose wheel vs the mains. If the nose wheel is deeper than the mains, the aircraft is
+         * simply rotated nose-up by the height difference over the wheelbase (it cannot be nose
+         * heavy into the ground). If it is higher (the nose is up, as in the takeoff roll or flare),
+         * the nose is allowed to settle down only slowly (0.45 rad/s at most, scaled by the weight on the
+         * wheels), and the elevator cancels that settling more and more as speed builds up. */
         pen_m = 0.5f * (pen[1] + pen[2]);
         wb = d->gear[1].z - d->gear[0].z;           /* wheelbase */
         if (wb < 0.5f) wb = 0.5f;
@@ -171,7 +225,8 @@ static void resolve_ground(Aircraft *a, const Controls *c, float dt, float lift_
             rotate_pair(&a->fwd, &a->up, -ang);     /* nose settles onto the wheel */
         }
 
-        /* roll: level the wings on the mains */
+        /* roll: level the wings on the mains: rotate about the nose-tail axis by the height
+         * difference between the two main wheels over the track (limited to 0.15 rad per pass) */
         if (pen[1] > -0.02f || pen[2] > -0.02f) {
             track = d->gear[2].x - d->gear[1].x;
             if (track < 0.5f) track = 0.5f;
@@ -185,7 +240,11 @@ static void resolve_ground(Aircraft *a, const Controls *c, float dt, float lift_
         return;
     a->on_ground = 1;
 
-    /* tyre friction, rolling resistance and brakes */
+    /* tyre friction, rolling resistance and brakes.
+     * Sideways: the tyres remove the sideways speed quickly (a rate of 8 per second), so the aircraft
+     * follows its nose on the ground. Along the track: a deceleration of (0.03 + 0.5 * brake) g
+     * times the weight on wheels, i.e. rolling resistance plus the brakes; it is capped so that it
+     * can stop the aircraft but never push it backwards. */
     fh = v3_norm(v3(a->fwd.x, 0.0f, a->fwd.z));
     rh = v3_norm(v3(a->right.x, 0.0f, a->right.z));
     vlong = v3_dot(a->vel, fh);
@@ -198,7 +257,9 @@ static void resolve_ground(Aircraft *a, const Controls *c, float dt, float lift_
     else
         a->vel = v3_sub(a->vel, v3_scale(fh, vlong > 0.0f ? dv : -dv));
 
-    /* nosewheel steering */
+    /* nosewheel steering: only while the nose wheel is on the ground. The turn rate is 0.6 rad/s at
+     * full rudder, fades in over the first 6 m/s (no steering when standing still) and is reduced as
+     * speed grows (/ (1 + v/30)) so it stays controllable at takeoff speed. */
     pen[0] = world_ground_height(aircraft_point(a, d->gear[0]).x,
                                  aircraft_point(a, d->gear[0]).z)
              - aircraft_point(a, d->gear[0]).y;
@@ -213,14 +274,25 @@ static void resolve_ground(Aircraft *a, const Controls *c, float dt, float lift_
 /* ------------------------------------------------------------------ */
 /* engine: spool lag, afterburner light-up, density and ram effects     */
 
+/* The thrust available depends on four things, each modelled in a simple way:
+ *   throttle -> engine speed (a lag, because a jet needs seconds to spool up),
+ *   afterburner (a second lag, and only with the engines at full power),
+ *   air density and speed (thrust falls with density; the ram effect of the intake depends on Mach),
+ *   fuel (flow follows thrust; without fuel the engines die). */
 #define IDLE_FRAC   0.05f      /* idle thrust, fraction of max dry */
 #define IDLE_FLOW   0.10f      /* idle fuel flow, fraction of max dry flow (engines burn more at idle) */
 
+/* Current mass in kg: empty weight + fuel + external stores + the cannon rounds still on board, so
+ * the aircraft gets lighter (and accelerates and climbs better) as it burns fuel and fires. */
 float aircraft_mass(const Aircraft *a)
 {
     return a->def->mass + a->fuel + a->payload + (float)a->rounds * a->def->round_mass;
 }
 
+/* Updates the engine state (spool, afterburner, fuel) for one step and returns the thrust in newtons,
+ * along the aircraft's nose. Also sets thrust_pct (for the HUD) and fuel_flow (kg/s).
+ * Throttle scale: 0..1 = dry thrust, 1..thr_max = afterburner range (thr_max = wet / dry thrust, about
+ * 1.5 for the G.91Y). 'engine' is the spooled speed 0..1 and chases the throttle at fixed rates. */
 static float engine_thrust(Aircraft *a, const AircraftDef *d, const AirData *air, float dt)
 {
     float target, rate, ab_target, ram, lapse, thr_max, t_dry, t_ab, sfc_ab_inc, flow, idle;
@@ -233,7 +305,7 @@ static float engine_thrust(Aircraft *a, const AircraftDef *d, const AirData *air
         a->fuel = 0.0f;
     }
     target = a->flameout ? 0.0f : (a->throttle < 1.0f ? a->throttle : 1.0f);
-    rate = target > a->engine ? 0.30f : 0.60f;
+    rate = target > a->engine ? 0.30f : 0.60f;       /* per second: about 3 s from idle to full power */
     if (a->flameout) rate = 0.25f;                   /* windmilling down */
     if (m_fabs(target - a->engine) < rate * dt)
         a->engine = target;
@@ -251,7 +323,10 @@ static float engine_thrust(Aircraft *a, const AircraftDef *d, const AirData *air
         a->ab_level = m_clampf(a->ab_level - dt / 0.3f, ab_target, 1.0f);
 
     /* thrust lapse: proportional to air density (hot desert air costs thrust), plus
-     * a ram term that first costs thrust and then gives it back near Mach 1 */
+     * a ram term that first costs thrust and then gives it back near Mach 1.
+     * Thrust ~ sigma^0.85 (a little less than proportional to density, as for real turbojets). The ram
+     * factor 1 - 0.35 M + 0.55 M^2 dips a little at low Mach and recovers as the intake compresses the
+     * air; it is limited to 0.6..1.3. */
     ram = 1.0f - 0.35f * a->mach + 0.55f * a->mach * a->mach;
     ram = m_clampf(ram, 0.6f, 1.3f);
     lapse = m_pow(air->sigma, 0.85f) * ram;
@@ -267,8 +342,10 @@ static float engine_thrust(Aircraft *a, const AircraftDef *d, const AirData *air
         sfc_ab_inc = (d->sfc_ab * d->thrust_ab - d->sfc_dry * d->thrust) / (d->thrust_ab - d->thrust);
     else
         sfc_ab_inc = d->sfc_dry;
-    flow = d->sfc_dry * t_dry + sfc_ab_inc * t_ab;
+    flow = d->sfc_dry * t_dry + sfc_ab_inc * t_ab;           /* kg/s = specific consumption (kg/N/s) x thrust (N) */
     if (!a->flameout && a->engine > 0.0f) {
+        /* idling engines burn more fuel per unit of thrust: never below this floor (which also
+         * falls with the air density) */
         float idle_flow = IDLE_FLOW * d->sfc_dry * d->thrust * air->sigma;
         if (flow < idle_flow) flow = idle_flow;
     } else if (a->flameout) {
@@ -283,6 +360,9 @@ static float engine_thrust(Aircraft *a, const AircraftDef *d, const AirData *air
 /* ------------------------------------------------------------------ */
 /* main step                                                           */
 
+/* One fixed simulation step of the aircraft (dt in seconds; the game uses 1/60). 'c' holds the
+ * pilot's commands for this step; the "edge" fields (gear_toggle...) are one-shot events that the
+ * caller clears after the step. Does nothing once the aircraft has crashed. */
 void aircraft_step(Aircraft *a, const Controls *c, float dt)
 {
     const AircraftDef *d = a->def;
@@ -298,6 +378,8 @@ void aircraft_step(Aircraft *a, const Controls *c, float dt)
     if (a->crashed)
         return;
 
+    /* landing gear: the lever works only when moving it makes sense: it cannot be raised close to the
+     * ground (agl <= 4 m, so not while still on the runway) */
     if (c->gear_toggle) {
         if (a->gear_down) { if (a->agl > 4.0f) a->gear_down = 0; }
         else a->gear_down = 1;
@@ -318,6 +400,7 @@ void aircraft_step(Aircraft *a, const Controls *c, float dt)
         a->flap_msg = 2;
     }
     {
+        /* flap position moves at 0.25 per second out (about 4 s) and 0.5 per second in (about 2 s) */
         float fstep = dt * (a->flap_down ? 0.25f : 0.5f);
         if (a->flap_down) a->flap_pos = m_clampf(a->flap_pos + fstep, 0.0f, 1.0f);
         else              a->flap_pos = m_clampf(a->flap_pos - fstep, 0.0f, 1.0f);
@@ -359,7 +442,9 @@ void aircraft_step(Aircraft *a, const Controls *c, float dt)
     if (a->chute) a->chute_open = m_clampf(a->chute_open + dt / 1.2f, 0.0f, 1.0f);
     else          a->chute_open = 0.0f;
 
-    /* air data */
+    /* air data. Speed is relative to the ground, which is the same as relative to the air while there
+     * is no wind; when wind arrives, the airspeed (velocity minus wind) must be used here. qdyn is
+     * the dynamic pressure q = 1/2 rho v^2: the basis of every aerodynamic force. */
     speed = v3_len(a->vel);
     atmos_get(a->pos.y, &air);
     rho = air.rho;
@@ -370,6 +455,10 @@ void aircraft_step(Aircraft *a, const Controls *c, float dt)
     vF = v3_dot(a->vel, a->fwd);
     vU = v3_dot(a->vel, a->up);
     vR = v3_dot(a->vel, a->right);
+    /* angle of attack alpha: the angle between the nose and the flight path, in the vertical plane
+     * (positive when the flight path is below the nose, i.e. the wing is "pulling up"); sideslip beta:
+     * the same in the horizontal plane (positive when the flight path is to the right of the nose).
+     * They are undefined at (almost) no speed or when moving backwards, where they are set to 0. */
     alpha = 0.0f;
     beta = 0.0f;
     if (speed > 2.0f && vF > 1.0f) {
@@ -379,7 +468,10 @@ void aircraft_step(Aircraft *a, const Controls *c, float dt)
     as = d->alpha_stall;
     aabs = m_fabs(alpha);
 
-    /* lift coefficient: linear, stall roll-off, then flat-plate behaviour */
+    /* lift coefficient CL: linear in alpha up to the stall angle (slope cl_alpha per radian); it then
+     * rolls off to half over the next 0.25 rad, and well beyond the stall the wing behaves like a flat
+     * plate in the wind (CL = 0.9 sin 2 alpha). w blends from the first to the second behaviour. The
+     * flap adds a constant CL, which disappears when the wing is deeply stalled. */
     cl_att = d->cl_alpha * m_clampf(alpha, -as, as);
     cl_att *= 1.0f - 0.5f * m_smooth(as, as + 0.25f, aabs);
     cl_plate = 0.9f * m_sin(2.0f * alpha);
@@ -387,7 +479,10 @@ void aircraft_step(Aircraft *a, const Controls *c, float dt)
     cl = m_lerpf(cl_att, cl_plate, w);
     cl += d->flap_cl * a->flap_pos * (1.0f - w);
 
-    /* drag, with a transonic rise */
+    /* drag coefficient CD = zero-lift drag (with a transonic rise) + induced drag k CL^2 + a
+     * cross-flow term 0.8 sin^2 for the angle of attack and for the sideslip (a flat plate at an
+     * angle is a big air brake) + gear and flaps. Wave drag: from Mach 0.8 the zero-lift drag is
+     * multiplied by 1 + s^2 with s = (M - 0.8) / 0.15, limited to s = 3 (a factor of 10). */
     cd0 = d->cd0;
     if (a->mach > 0.8f) {                     /* wave drag from Mach 0.8 */
         sb = (a->mach - 0.8f) / 0.15f;
@@ -402,7 +497,12 @@ void aircraft_step(Aircraft *a, const Controls *c, float dt)
         cd += d->gear_cd;
     cd += d->flap_cd * a->flap_pos;
 
-    /* forces */
+    /* forces: all in world axes, summed, then force / mass gives the acceleration.
+     *  lift: perpendicular to the flight path, in the plane of the wings' normal (the aircraft's up
+     *   vector with its component along the flight path taken out), magnitude q S CL;
+     *  drag: against the flight path, q (S CD + chute Cd*A x how far the chute is open);
+     *  side force: a restoring force against sideslip, along the wings;
+     *  thrust: along the nose; weight: down. */
     thrust = engine_thrust(a, d, &air, dt);
     ldir = v3_sub(a->up, v3_scale(vhat, v3_dot(a->up, vhat)));
     if (v3_len(ldir) > 0.05f) ldir = v3_norm(ldir); else ldir = a->up;
@@ -416,15 +516,23 @@ void aircraft_step(Aircraft *a, const Controls *c, float dt)
 
     wgt = mass * GRAVITY;
     lift_mag = v3_len(lift);
-    a->g_load = v3_dot(lift, a->up) / wgt;
+    a->g_load = v3_dot(lift, a->up) / wgt;                    /* load factor for the HUD (1 = level flight) */
+    /* velocity first; the position is moved below with the new velocity (semi-implicit Euler) */
     a->vel = v3_add(a->vel, v3_scale(force, dt / mass));
 
-    /* attitude: the stick commands angle of attack (g-limited), 1 g is trimmed */
+    /* attitude: the stick commands angle of attack (g-limited), 1 g is trimmed.
+     * The control surfaces need airflow, so each control's effect (eff for the rudder, eff_p pitch,
+     * eff_r roll) fades in with speed; roll also weakens near the stall. */
     eff = m_smooth(25.0f, 100.0f, speed);
     eff_p = m_smooth(15.0f, 70.0f, speed);
     eff_r = m_smooth(20.0f, 80.0f, speed) * (1.0f - 0.6f * m_smooth(as, as + 0.15f, aabs));
 
-    /* trim: lift = weight * cos(flight path angle), so a hands-off climb stays a climb */
+    /* trim: lift = weight * cos(flight path angle), so a hands-off climb stays a climb.
+     * cl_req is the CL that carries the weight at this speed (less the flap's share), ag the angle of
+     * attack that gives it (the unclamped "1 g" alpha, a1g its limited version). The stick range is then
+     * [alo, ahi]: neutral stick = a1g (the aircraft holds its flight path); full back = ahi, the
+     * smaller of "just short of the stall" and "the g limit" (g_max times the 1 g angle, with a
+     * little allowance for the lag); full forward = alo, a negative-g limit. acmd interpolates. */
     cosg = m_sqrt(m_clampf(1.0f - vhat.y * vhat.y, 0.0f, 1.0f));
     cl_req = qdyn > 1.0f ? wgt * cosg / (qdyn * d->wing_area) : 10.0f;
     cl_req -= d->flap_cl * a->flap_pos;
@@ -454,9 +562,15 @@ void aircraft_step(Aircraft *a, const Controls *c, float dt)
     if (a->stall_lock && acmd > 0.0f)
         acmd = 0.0f;                                 /* stalled: nose falls through */
 
+    /* Pitch rate limit: the turn rate that a load of g_max produces at this speed is g_max*g/V (a turn
+     * of load factor n has rate n g / V), times 1.3 as headroom, but never more than the aircraft's
+     * own pitch rate; below 60 m/s the speed is taken as 60 so the limit does not run away. */
     qlim = d->g_max * GRAVITY * 1.3f / (speed > 60.0f ? speed : 60.0f);
     if (qlim > d->pitch_rate) qlim = d->pitch_rate;
     if (a->on_ground && qlim > 0.15f) qlim = 0.15f;          /* rotation on the runway: about 8 deg/s */
+    /* pitch rate: a proportional controller (7 per second) driving alpha towards the commanded
+     * value, limited to +-qlim; roll rate and yaw rate are direct from the stick. In yaw, the
+     * 3 * beta term is the weathervane: it turns the nose back into the flight path. */
     qrate = m_clampf(7.0f * (acmd - alpha), -qlim, qlim) * eff_p;
     if (alpha > as)
         qrate -= 0.8f * m_smooth(as, as + 0.15f, alpha);   /* nose drops in a stall */
@@ -464,6 +578,7 @@ void aircraft_step(Aircraft *a, const Controls *c, float dt)
     rrate = (c->yaw * d->yaw_rate + 3.0f * beta) * eff;
 
     a->stalled = a->stall_lock;
+    /* turn the basis by the three rates: the angles are small, so the order does not matter */
     rotate_pair(&a->fwd, &a->up, qrate * dt);
     rotate_pair(&a->up, &a->right, prate * dt);
     rotate_pair(&a->fwd, &a->right, rrate * dt);
@@ -473,7 +588,8 @@ void aircraft_step(Aircraft *a, const Controls *c, float dt)
 
     resolve_ground(a, c, dt, lift_mag / wgt);
 
-    /* telemetry */
+    /* telemetry for the HUD. Altitude above ground is measured from the wheels (the origin is
+     * 1.55 m above them) and never negative. */
     a->speed = v3_len(a->vel);
     a->alpha = alpha;
     a->beta = beta;

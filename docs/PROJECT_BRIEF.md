@@ -104,6 +104,7 @@ making the range work again (cap sharpness or scale the target with the range), 
 - 32: view range fixed at 128 km (F8 key removed; `terrain_set_range()` and the 4 ranges stay in terrain.c for later). Note: the LOD aims at a triangle target whatever the range, so a shorter range gives finer terrain, not a faster frame; if ranges come back, cap the pixel threshold from below or scale the target with the range.
 - 33: brief and README updated for the end of step 4 (step 4 done, step 5 to be defined).
 - 34: step 5: `darray`, `objects`, `particles`, `weapons`, `effects`, `world` rewrite, scenario file and 3 object models, X/V keys, headless test, README and brief.
+- 35: comments only, in every source file (`src/*.c`, a few headers): each module and function now says what it does and why (physics formulas, units, conventions, LOD and generator stages, loop order). The code is unchanged (checked by comparing the code with comments removed).
 
 ## Tools
 `python3 tools/gen_g91y.py` regenerates the G.91Y OBJ files from `tools/g91y_fbx_parts.json`

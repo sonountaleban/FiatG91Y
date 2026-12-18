@@ -1,6 +1,18 @@
 /* jetsim - step 2: Fiat G.91Y flight model over a desert terrain (ANSI C,
  * SDL2 + OpenGL 2.1 fixed function). Flat shading, sun/moon/sky lighting, fog,
- * runway take-off and landing, terrain collision. F1 shows the GL report. */
+ * runway take-off and landing, terrain collision. F1 shows the GL report.
+ *
+ * This file is the application layer: it owns the window loop, the sky, the HUD and the wiring of
+ * the game modules. The sections, in order:
+ *   capability report   what the OpenGL driver offers (F1), to decide later features
+ *   sky / time of day   the sun, moon and sky colours for an hour of the day (pure maths, no GL)
+ *   rendering           sky dome, sun/moon discs, stars, lights, afterburner flames
+ *   scene               the Scene struct, restart, joystick mapping, input helpers
+ *   HUD and render()    one frame, from the sky to the text on top
+ *   model loading, command line
+ *   main()              start-up, then the loop: input -> fixed 60 Hz simulation -> draw -> frame cap
+ * Everything platform specific (window, events, timing) is behind plat.h; the flight model, world,
+ * objects, particles and terrain are separate modules that know nothing about OpenGL state kept here. */
 #include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
@@ -21,9 +33,9 @@
 #include "flight.h"
 #include "camera.h"
 
-#define SIM_DT_MS  (1000.0 / 60.0)
-#define MAX_LINES  16
-#define LINE_LEN   96
+#define SIM_DT_MS  (1000.0 / 60.0)  /* the simulation always advances in steps of 1/60 s, whatever the frame rate */
+#define MAX_LINES  16               /* capability report: at most this many lines ... */
+#define LINE_LEN   96               /* ... of this many characters (the HUD font is 6 px per character) */
 #define FOG_START_FRAC 0.12f      /* fog starts at this fraction of the terrain view distance */
 
 #ifdef _DEBUG
@@ -32,6 +44,9 @@
 #define TITLE "JetSim"
 #endif
 
+/* Everything the renderer needs to know about the sky at one moment. sky_update() fills it from the
+ * hour of the day; render() only reads it. Lights are directional (w = 0 in the position, so the
+ * 4-vector is a direction towards the light, not a place). */
 typedef struct Sky {
     float sun_dir[4];     /* light direction (towards the sun), w = 0 */
     float sun_col[4];
@@ -52,21 +67,26 @@ typedef struct Sky {
     float star_angle;     /* rotation of the star sphere about the celestial pole, radians */
 } Sky;
 
+/* The OpenGL capability report: text lines built once at start-up and shown on F1. */
 typedef struct Report {
     char line[MAX_LINES][LINE_LEN];
     int nlines;
 } Report;
 
+/* Application state that is not part of the simulated world: display switches and the clock. */
 typedef struct App {
-    float hour;
-    float time;
-    int paused, tod_auto, fog_on, light_on, wire, show_report, vsync;
-    double fps, frame_ms;
+    float hour;                    /* time of day, 0..24 (drives the sky; decoupled from the simulation) */
+    float time;                    /* simulated seconds since start (stops while paused) */
+    int paused, tod_auto, fog_on, light_on, wire, show_report, vsync;   /* the F-key toggles */
+    double fps, frame_ms;          /* averaged over half a second, for the HUD */
 } App;
 
 /* ------------------------------------------------------------------ */
 /* capability report                                                   */
 
+/* Is 'name' one of the words of the space separated extension list? A plain strstr() would also
+ * match inside a longer name (GL_ARB_shadow inside GL_ARB_shadow_ambient), so the match must start
+ * at the beginning or after a space, and end at a space or at the end of the string. */
 static int ext_has(const char *exts, const char *name)
 {
     const char *p = exts;
@@ -81,6 +101,8 @@ static int ext_has(const char *exts, const char *name)
     return 0;
 }
 
+/* The next free line of the report. When the report is full, a scratch buffer is returned instead,
+ * so callers can keep writing without checking and nothing overflows (the extra lines are lost). */
 static char *next_line(Report *r)
 {
     static char scratch[LINE_LEN];
@@ -91,6 +113,12 @@ static char *next_line(Report *r)
 
 static const char *yesno(int v) { return v ? "YES" : "NO"; }
 
+/* Asks the driver what it can do and writes the answers into the report (and to the log).
+ * The point is to know, on each machine (a PC, AROS with a software renderer...), which techniques
+ * are available for later steps: shadow mapping needs depth textures and shadow comparison, and if
+ * they are missing the report says to use projected shadows instead. A feature counts as present if
+ * the OpenGL version is high enough to include it in the core (1.3 multitexture, 1.4 depth texture and
+ * shadow compare, 2.0 non-power-of-two textures, 3.0 framebuffer objects) or if the extension is listed. */
 static void query_caps(Report *r, int vsync)
 {
     const char *vendor, *renderer, *version, *exts;
@@ -106,7 +134,7 @@ static void query_caps(Report *r, int vsync)
     if (!vendor) vendor = "?";
     if (!renderer) renderer = "?";
     if (!version) version = "?";
-    sscanf(version, "%d.%d", &maj, &min);
+    sscanf(version, "%d.%d", &maj, &min);         /* "2.1 Mesa 23.0" -> 2, 1 */
     glGetIntegerv(GL_MAX_TEXTURE_SIZE, &maxtex);
     plat_gl_bits(&depth, &stencil, &dbuf);
 
@@ -146,25 +174,40 @@ static void query_caps(Report *r, int vsync)
  * +16 deg (late April / mid August), solar noon at 12:15 local time. That gives sunrise
  * about 06:00 and sunset about 18:30, a short tropical dusk (civil twilight ends ~18:55,
  * astronomical ~19:35) and a sun that passes almost overhead at noon. */
-#define SITE_LAT_DEG   13.0f
-#define SITE_DEC_DEG   16.0f
-#define SOLAR_NOON     12.25f
+#define SITE_LAT_DEG   13.0f      /* latitude of the imaginary site, degrees north */
+#define SITE_DEC_DEG   16.0f      /* declination of the sun on the chosen day (the season) */
+#define SOLAR_NOON     12.25f     /* local clock time when the sun crosses the meridian */
 #define DEG2RAD        0.01745329f
 
+/* Computes the whole look of the sky for a time of day. No OpenGL here, only numbers.
+ *
+ * Sun position: the standard astronomical formulas. The hour angle h is how far the sun has moved
+ * from the meridian (15 degrees per hour); with the site's latitude and the sun's declination:
+ *     sin(elevation) = sin(lat) sin(dec) + cos(lat) cos(dec) cos(h)
+ * and the east and north components of the direction follow from the same triangle. The direction
+ * is then mapped to the game's axes (+X east, -Z north, +Y up).
+ *
+ * Colours: every quantity is a blend between a "night" and a "day" value (n_xxx / d_xxx below), driven
+ * by smooth 0..1 curves of the sun's elevation e in degrees. m_smooth(a, b, e) rises from 0 at a to 1
+ * at b (and falls if a > b). Different curves are used on purpose: direct sunlight switches on in a few
+ * degrees around the horizon, while the general sky brightness changes slowly from -13 to +8 degrees,
+ * which gives a long glow after sunset. 'warm' reddens the sun near the horizon, 'twil' adds an orange
+ * tint to the horizon colour around sunset and sunrise (strongest at -2 degrees). */
 static void sky_update(Sky *s, float hour)
 {
-    static const float c_white[3]   = { 1.00f, 0.97f, 0.90f };
-    static const float c_orange[3]  = { 1.00f, 0.52f, 0.22f };
-    static const float c_moon[3]    = { 0.15f, 0.19f, 0.30f };
-    static const float n_amb[3]     = { 0.07f, 0.08f, 0.16f };
+    /* colour table: n_ = night, d_ = day, c_ = fixed colours, RGB 0..1 */
+    static const float c_white[3]   = { 1.00f, 0.97f, 0.90f };      /* sunlight high in the sky */
+    static const float c_orange[3]  = { 1.00f, 0.52f, 0.22f };     /* sunlight at the horizon */
+    static const float c_moon[3]    = { 0.15f, 0.19f, 0.30f };      /* faint blue moonlight */
+    static const float n_amb[3]     = { 0.07f, 0.08f, 0.16f };      /* ambient light: what shadowed faces get */
     static const float d_amb[3]     = { 0.32f, 0.34f, 0.40f };
-    static const float n_fill[3]    = { 0.025f, 0.035f, 0.07f };
+    static const float n_fill[3]    = { 0.025f, 0.035f, 0.07f };    /* fill light from straight above (the sky) */
     static const float d_fill[3]    = { 0.16f, 0.20f, 0.28f };
-    static const float n_hor[3]     = { 0.05f, 0.06f, 0.12f };
+    static const float n_hor[3]     = { 0.05f, 0.06f, 0.12f };      /* sky colour at the horizon (also the fog colour) */
     static const float d_hor[3]     = { 0.82f, 0.78f, 0.68f };
-    static const float n_zen[3]     = { 0.015f, 0.03f, 0.09f };
+    static const float n_zen[3]     = { 0.015f, 0.03f, 0.09f };     /* sky colour straight up */
     static const float d_zen[3]     = { 0.28f, 0.50f, 0.84f };
-    static const float tw_tint[3]   = { 0.45f, 0.20f, 0.05f };
+    static const float tw_tint[3]   = { 0.45f, 0.20f, 0.05f };     /* orange added to the horizon at dusk and dawn */
     float h, lat, dec, sin_e, east, north, e, sun_k, sky_k, warm, twil, v, moon;
     Vec3 d;
     int i;
@@ -178,15 +221,16 @@ static void sky_update(Sky *s, float hour)
     d = v3_norm(v3(east, sin_e, -north));                /* +X east, -Z north */
     e = m_asin(m_clampf(sin_e, -1.0f, 1.0f)) / DEG2RAD;  /* sun elevation, degrees */
 
-    sun_k = m_smooth(-1.0f, 5.0f, e);                    /* direct sunlight */
+    sun_k = m_smooth(-1.0f, 5.0f, e);                    /* direct sunlight: full from +5 degrees, none under -1 */
     sky_k = m_smooth(-13.0f, 8.0f, e);                   /* sky brightness: long twilight glow */
-    warm = 1.0f - m_clampf(e / 20.0f, 0.0f, 1.0f);
-    twil = m_clampf(1.0f - m_fabs(e + 2.0f) / 12.0f, 0.0f, 1.0f);
+    warm = 1.0f - m_clampf(e / 20.0f, 0.0f, 1.0f);       /* 1 at the horizon, 0 from 20 degrees up */
+    twil = m_clampf(1.0f - m_fabs(e + 2.0f) / 12.0f, 0.0f, 1.0f);   /* a tent: peak at -2 degrees, zero beyond +-12 */
 
+    /* lights: the sun from its real direction, the "fill" light always from straight above (sky light) */
     s->sun_dir[0] = d.x; s->sun_dir[1] = d.y; s->sun_dir[2] = d.z; s->sun_dir[3] = 0.0f;
     s->fill_dir[0] = 0.0f; s->fill_dir[1] = 1.0f; s->fill_dir[2] = 0.0f; s->fill_dir[3] = 0.0f;
     for (i = 0; i < 3; i++) {
-        s->sun_col[i]  = m_lerpf(c_white[i], c_orange[i], warm) * sun_k;
+        s->sun_col[i]  = m_lerpf(c_white[i], c_orange[i], warm) * sun_k;      /* white to orange, off at night */
         s->ambient[i]  = m_lerpf(n_amb[i], d_amb[i], sky_k);
         s->fill_col[i] = m_lerpf(n_fill[i], d_fill[i], sky_k);
         v = m_lerpf(n_hor[i], d_hor[i], sky_k) + tw_tint[i] * twil * 0.5f;
@@ -202,6 +246,7 @@ static void sky_update(Sky *s, float hour)
         s->moon_col[i] = c_moon[i] * moon;
     s->moon_col[3] = 1.0f;
 
+    /* values for the discs and stars that are drawn in the sky */
     s->sun_vec[0] = d.x; s->sun_vec[1] = d.y; s->sun_vec[2] = d.z;
     s->sun_warm = warm;
     s->sun_vis = m_smooth(-12.0f, -3.0f, e);             /* the disc is clipped at the horizon; this only fades the glow */
@@ -215,17 +260,25 @@ static void sky_update(Sky *s, float hour)
 /* ------------------------------------------------------------------ */
 /* rendering                                                           */
 
-#define DISC_SEG  32
-#define SKY_DIST  3000.0f
-#define DOME_SEG  24
+#define DISC_SEG  32            /* segments of a sun / moon disc */
+#define SKY_DIST  3000.0f       /* radius of the sky sphere, m. The sky is drawn with only the camera ROTATION,
+                                 * so it never moves with the camera position: its distance only has to be
+                                 * larger than the near plane and smaller than the far plane (view range + 2 km) */
+#define DOME_SEG  24            /* segments around the horizon of the dome */
 
 /* Sky dome: bands by elevation angle, drawn in 3D with only the camera
- * rotation loaded, so the horizon follows both pitch and roll. */
+ * rotation loaded, so the horizon follows both pitch and roll.
+ *
+ * The dome is a half sphere made of 7 rings (bands) of 24 quads. Each ring edge has a colour that is
+ * a blend of horizon and zenith colour; the GPU interpolates between the edges (smooth shading), which
+ * gives a gradient with no texture. The blend weights tt[] are NOT proportional to the angle: the
+ * colour changes quickly in the first degrees above the horizon, so the horizon stays a crisp line.
+ * Depth test, lighting, fog and culling are off: the sky is simply painted first, behind everything. */
 static void draw_sky_dome(const Sky *s, const float rot[16])
 {
     /* the colour changes fast just above the horizon, so the horizon line stays crisp */
-    static const float elev_deg[8] = { 0.0f, 1.5f, 4.0f, 8.0f, 16.0f, 32.0f, 56.0f, 90.0f };
-    static const float tt[8]       = { 0.0f, 0.12f, 0.24f, 0.40f, 0.58f, 0.78f, 0.93f, 1.0f };
+    static const float elev_deg[8] = { 0.0f, 1.5f, 4.0f, 8.0f, 16.0f, 32.0f, 56.0f, 90.0f };   /* ring elevations */
+    static const float tt[8]       = { 0.0f, 0.12f, 0.24f, 0.40f, 0.58f, 0.78f, 0.93f, 1.0f };   /* colour blend per ring */
     float e0, e1, r0, r1, ya, yb, t0, t1, a0, a1, c0[3], c1[3];
     int i, j, k;
 
@@ -248,7 +301,7 @@ static void draw_sky_dome(const Sky *s, const float rot[16])
             c0[k] = m_lerpf(s->horizon[k], s->zenith[k], t0);
             c1[k] = m_lerpf(s->horizon[k], s->zenith[k], t1);
         }
-        r0 = SKY_DIST * m_cos(e0);  ya = SKY_DIST * m_sin(e0);
+        r0 = SKY_DIST * m_cos(e0);  ya = SKY_DIST * m_sin(e0);       /* ring radius and height on the sphere */
         r1 = SKY_DIST * m_cos(e1);  yb = SKY_DIST * m_sin(e1);
         for (i = 0; i < DOME_SEG; i++) {
             a0 = (float)i * 2.0f * PI_F / (float)DOME_SEG;
@@ -265,7 +318,13 @@ static void draw_sky_dome(const Sky *s, const float rot[16])
 }
 
 /* One triangle of a sky disc, clipped against the horizon plane (y >= 0) so a disc
- * sinks behind the horizon instead of showing below it. v = x,y,z,alpha per vertex. */
+ * sinks behind the horizon instead of showing below it. v = x,y,z,alpha per vertex.
+ *
+ * This is one step of the Sutherland-Hodgman polygon clipping algorithm: walk the three edges; keep
+ * the vertices above the plane, and where an edge crosses the plane add the crossing point (found by
+ * linear interpolation of all four values, so the alpha is interpolated too). A triangle cut by a
+ * plane gives 0, 3 or 4 vertices, hence the small fan. The depth buffer cannot do this job because
+ * the sky is drawn with depth testing off. */
 static void emit_clipped(float v[3][4], const float col[3])
 {
     float o[4][4], s;
@@ -273,7 +332,7 @@ static void emit_clipped(float v[3][4], const float col[3])
     const float *p, *q;
 
     for (i = 0; i < 3; i++) {
-        p = v[i];
+        p = v[i];                            /* edge p -> q */
         q = v[(i + 1) % 3];
         pin = p[1] >= 0.0f;
         qin = q[1] >= 0.0f;
@@ -300,7 +359,13 @@ static void emit_clipped(float v[3][4], const float col[3])
 
 /* Stylised sky disc: soft halo plus a flat solid core, as a camera-facing billboard far
  * away, clipped at the horizon. Call with only the camera rotation loaded in the
- * modelview matrix and depth testing off. */
+ * modelview matrix and depth testing off.
+ *
+ * dir = unit direction of the centre, radius = fraction of SKY_DIST, alpha = opacity of the core,
+ * halo = opacity of the glow. The disc lies in the plane perpendicular to dir, spanned by r and u
+ * (built from a cross product with world up; if dir points straight up that product vanishes, so an
+ * arbitrary axis is used). The halo is a wider fan (4.5 x the radius) that is translucent in the
+ * middle and fully transparent at the rim; the core is drawn on top of it. */
 static void draw_sky_disc(const float dir[3], float radius, const float col[3],
                           float alpha, float halo)
 {
@@ -319,7 +384,7 @@ static void draw_sky_disc(const float dir[3], float radius, const float col[3],
     radius *= SKY_DIST;
 
     /* halo (centre translucent, edge transparent), then the flat core */
-    for (k_pass = 0; k_pass < 2; k_pass++) {
+    for (k_pass = 0; k_pass < 2; k_pass++) {            /* pass 0 = halo, pass 1 = core */
         rad = k_pass == 0 ? radius * 4.5f : radius;
         for (i = 0; i < DISC_SEG; i++) {
             ang = (float)i * 2.0f * PI_F / (float)DISC_SEG;
@@ -348,14 +413,20 @@ typedef struct Star {
 static Star g_star[NSTARS];
 static int g_stars_ready = 0;
 
+/* A private random generator with a fixed seed: the star pattern is the same on every run (and is
+ * not affected by anything else that uses random numbers). Same recurrence as the particle system's. */
 static unsigned long g_rng = 12345UL;
 
-static float frand(void)
+/* next number 0..1 (uses 24 bits of the generator state) */
+static float frand(void)               /* 0..1 */
 {
     g_rng = (g_rng * 1664525UL + 1013904223UL) & 0xFFFFFFFFUL;
     return (float)(g_rng >> 8) / 16777216.0f;
 }
 
+/* Makes the star field once. A point is uniformly distributed on a sphere if its height z is uniform
+ * in -1..1 and its angle around the axis is uniform in 0..2 pi (Archimedes: equal heights cut equal
+ * areas), which avoids the crowding at the poles you would get from random latitudes. */
 static void stars_init(void)
 {
     int i;
@@ -370,7 +441,7 @@ static void stars_init(void)
         g_star[i].z = r * m_sin(ph);
         f = frand();
         g_star[i].b = 0.25f + 0.75f * f * f * f;          /* many dim stars, a few bright ones */
-        t = frand();
+        t = frand();                                      /* colour: 60 % white, 25 % bluish, 15 % orange */
         if (t < 0.6f)       { g_star[i].c[0] = 1.00f; g_star[i].c[1] = 1.00f; g_star[i].c[2] = 1.00f; }
         else if (t < 0.85f) { g_star[i].c[0] = 0.78f; g_star[i].c[1] = 0.86f; g_star[i].c[2] = 1.00f; }
         else                { g_star[i].c[0] = 1.00f; g_star[i].c[1] = 0.88f; g_star[i].c[2] = 0.68f; }
@@ -378,7 +449,15 @@ static void stars_init(void)
     g_stars_ready = 1;
 }
 
-/* Call with only the camera rotation loaded and depth testing off (like the dome). */
+/* Draws the stars as points, turning with the time of day. Call with only the camera rotation loaded
+ * and depth testing off (like the dome).
+ *
+ * The whole sphere rotates about the celestial pole, which is the north direction tilted up by the
+ * latitude of the site; the angle is 15 degrees per hour (star_angle). The rotation of a vector v about
+ * a unit axis k by an angle is done with Rodrigues' formula:  v cos + (k x v) sin + k (k.v)(1 - cos).
+ * Stars below the horizon are skipped and the ones near it are dimmed (haze). Two passes draw the dim
+ * stars 1 pixel and the bright ones (brightness above 0.72) 2 pixels big: the point size cannot be
+ * changed between glBegin and glEnd, so the stars are sorted by size by looping twice. */
 static void draw_stars(const Sky *s)
 {
     float lat, kx, ky, kz, ca, sa, kd, vx, vy, vz, rx, ry, rz, a, hz;
@@ -421,11 +500,16 @@ static void draw_stars(const Sky *s)
     glPointSize(1.0f);
 }
 
+/* Size factor of the sun / moon disc: full size at the horizon, shrinking to 55 % higher up (elev_y is
+ * the vertical component of the unit direction). In reality the discs have the same size; this
+ * exaggeration near the horizon is a stylistic choice that makes sunset more dramatic. */
 static float disc_scale(float elev_y)
 {
     return m_lerpf(1.0f, 0.55f, m_smooth(0.05f, 0.85f, elev_y));
 }
 
+/* Sun and moon discs with alpha blending (the halo needs it). The moon is exactly opposite the sun
+ * (a permanent full moon, as sky_update() states); both change colour near the horizon. */
 static void draw_celestials(const Sky *s)
 {
     static const float sun_hi[3]  = { 1.00f, 0.95f, 0.72f };
@@ -449,6 +533,11 @@ static void draw_celestials(const Sky *s)
     glDisable(GL_BLEND);
 }
 
+/* Sets up the three OpenGL lights from the sky: LIGHT0 the sun, LIGHT1 the fill light from above,
+ * LIGHT2 the moon. Only the diffuse colour is used: ambient comes from the global light-model ambient,
+ * and specular is zero because every surface is matte flat-shaded. Light positions are transformed by the
+ * modelview matrix that is current when glLightfv(GL_POSITION) is called, so this must be called after
+ * the VIEW matrix is loaded: the sun then stays fixed in the world while the camera turns. */
 static void apply_lights(const Sky *s)
 {
     static const float zero[4] = { 0.0f, 0.0f, 0.0f, 1.0f };
@@ -471,6 +560,8 @@ static void apply_lights(const Sky *s)
 /* ------------------------------------------------------------------ */
 /* afterburner flames: one translucent orange cone per nozzle           */
 
+/* One flame: a fan whose tip (alpha 0, 'len' metres behind the nozzle) fades out, and whose base ring
+ * (alpha 0.6, radius r) sits on the nozzle exit. With smooth shading the opacity falls along the cone. */
 static void flame_cone(float cx, float cy, float cz, float r, float len)
 {
     int i;
@@ -501,9 +592,9 @@ static void draw_afterburner(const Aircraft *a)
     glDisable(GL_CULL_FACE);
     glEnable(GL_BLEND);
     glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
-    glDepthMask(GL_FALSE);
+    glDepthMask(GL_FALSE);                    /* translucent: must not hide things drawn after it */
     glShadeModel(GL_SMOOTH);
-    len = 4.2f * a->ab_level;
+    len = 4.2f * a->ab_level;                 /* the flame grows with the afterburner light-up */
     for (i = 0; i < d->nnozzle; i++)
         flame_cone(d->nozzle[i].x, d->nozzle[i].y, d->nozzle[i].z, d->nozzle_r * 1.05f, len);
     glDepthMask(GL_TRUE);
@@ -516,13 +607,19 @@ static void draw_afterburner(const Aircraft *a)
 
 #define START_Z   960.0f
 
+/* Everything that makes up the running game. Ownership, since step 5:
+ *  - objs   owns all objects, including the player's Aircraft (allocated by the list);
+ *  - ac     is just a convenience pointer to that Aircraft; it stays valid when the object array
+ *           grows, because the Aircraft is a separate allocation (see objects_add_aircraft);
+ *  - parts  is the particle array; it asks objs for hit tests and damage;
+ *  - weap / fx hold the small amounts of state the weapons and effects modules need between steps. */
 typedef struct Scene {
     Aircraft *ac;                  /* the player's aircraft: owned by the object list */
     int player_id;                 /* its object id */
     ObjectList objs;               /* aircraft, vehicles, airstrips, buildings */
     ParticleSystem parts;          /* dust, smoke, fire, projectiles */
-    Weapons weap;
-    Effects fx;
+    Weapons weap;                  /* gun / rocket timers */
+    Effects fx;                    /* wheel dust, jet blast, crash smoke state */
     Camera cam;
     Mesh ac_mesh;
     Mesh ac_gear;
@@ -533,7 +630,8 @@ typedef struct Scene {
 static Scene g_scene;
 
 /* Joystick mapping: change these to suit your stick. Throttle stays on the
- * keyboard (W/S) unless JOY_AXIS_THROTTLE is set to an axis number. */
+ * keyboard (W/S) unless JOY_AXIS_THROTTLE is set to an axis number.
+ * An axis of (-1) means "not used". Axis values come from plat.c as -1..1. */
 #define JOY_AXIS_ROLL      0
 #define JOY_AXIS_PITCH     1
 #define JOY_AXIS_YAW       (-1)   /* many sticks have a throttle slider here; use A/D */
@@ -542,10 +640,13 @@ static Scene g_scene;
 #define JOY_BTN_GEAR       1
 #define JOY_BTN_CAMERA     2
 #define JOY_BTN_AFTERBURN  3
-#define JOY_BTN_GUN        4
-#define JOY_BTN_ROCKET     5
+#define JOY_BTN_GUN        4      /* hold: cannon (same as the X key) */
+#define JOY_BTN_ROCKET     5      /* hold: rocket, one every 0.25 s (same as V) */
 
-/* (Re)creates what stands and drives in the world from the scenario file; the player's aircraft stays. */
+/* (Re)creates what stands and drives in the world from the scenario file; the player's aircraft stays.
+ * Called at start-up and on every restart, so the convoy starts again from its first position and
+ * destroyed buildings are rebuilt. If the file cannot be found, the game still runs with just the
+ * runway, so a missing data folder is obvious (a message on the console) but never fatal. */
 static void load_scenario(Scene *sc)
 {
     int n;
@@ -559,6 +660,10 @@ static void load_scenario(Scene *sc)
     }
 }
 
+/* Restart (R key, and once at start-up): a fresh aircraft on the runway, a clean particle system,
+ * weapons re-armed (the aircraft's own re-init refills the rounds), crash effects cleared, and the
+ * scenario reloaded. The object pose is copied from the new aircraft state right away, otherwise the
+ * first frame would still show the old position. */
 static void reset_flight(Scene *sc)
 {
     aircraft_init(sc->ac, &DEF_G91Y, v3(0.0f, 0.0f, START_Z), 0.0f);
@@ -570,6 +675,10 @@ static void reset_flight(Scene *sc)
     load_scenario(sc);
 }
 
+/* Moves cur towards target by at most rate * dt and never overshoots. Used to turn the all-or-nothing
+ * arrow keys into a smooth stick: holding a key ramps the control up over a fraction of a second and
+ * releasing it ramps back, instead of jumping from 0 to full deflection (which would be violent and
+ * unlike a real stick). */
 static float approach(float cur, float target, float rate, float dt)
 {
     float d = target - cur, step = rate * dt;
@@ -578,17 +687,25 @@ static float approach(float cur, float target, float rate, float dt)
     return target;
 }
 
+/* Joystick dead zone: ignores the small values an untouched stick reports (drift), and rescales the
+ * rest so the output still reaches +-1 and starts from 0 (no jump when leaving the zone). */
 static float deadzone(float v)
 {
     if (m_fabs(v) < 0.08f) return 0.0f;
     return v > 0.0f ? (v - 0.08f) / 0.92f : (v + 0.08f) / 0.92f;
 }
 
+/* Text centred horizontally in a window of width w. The font is 6 pixels per character at scale 1, so the
+ * text is half its width (3 px per character) left of the centre. */
 static void text_center(int w, float y, float scale, float r, float g, float b, const char *s)
 {
     font_text((float)w * 0.5f - (float)strlen(s) * 3.0f * scale, y, scale, r, g, b, s);
 }
 
+/* All the text on screen, drawn last, in 2D pixel coordinates (font_begin / font_end set up and
+ * restore the 2D projection). Layout: statistics at the top left; help lines and flight data at the
+ * bottom (the flight data lines are the important ones, so they are bigger and coloured: green normally,
+ * amber under 25 % fuel, red under 10 % or at flameout); warnings in the middle of the screen. */
 static void draw_hud(const App *app, const Scene *sc, const Report *rep,
                      int w, int h, int tris)
 {
@@ -604,7 +721,7 @@ static void draw_hud(const App *app, const Scene *sc, const Report *rep,
     lbg = 8.0f * bg + 4.0f;
 
     font_begin(w, h);
-    hh = (int)app->hour;
+    hh = (int)app->hour;                                   /* time of day as hours and minutes */
     mm = (int)((app->hour - (float)hh) * 60.0f);
     SDL_snprintf(buf, sizeof(buf), "FPS %.1f  FRAME %.2f MS  TRIS %d  TIME %02d:%02d",
                  app->fps, app->frame_ms, tris, hh, mm);
@@ -634,10 +751,12 @@ static void draw_hud(const App *app, const Scene *sc, const Report *rep,
     y -= lsm;
     font_text(6.0f, y, sm, 0.9f, 0.9f, 0.9f, "X CANNON (HOLD)  V ROCKET (TEST, UNLIMITED)");
 
+    /* compass heading: atan2(east, north) of the nose direction, with north = -Z; 57.29578 = degrees per radian */
     hdg = (int)(m_atan2(a->fwd.x, -a->fwd.z) * 57.29578f + 0.5f);
     if (hdg < 0) hdg += 360;
     hdg %= 360;
     y -= lbg + 2.0f;
+    /* line 1: heading, thrust, load factor, angle of attack, gear; flaps and chute are appended only when in use */
     SDL_snprintf(buf, sizeof(buf), "HDG %03d  THR %d%%  G %.1f  AOA %.1f  GEAR %s",
                  hdg, (int)(a->thrust_pct + 0.5f), a->g_load,
                  a->alpha * 57.2958f, a->gear_down ? "DOWN" : "UP");
@@ -651,12 +770,14 @@ static void draw_hud(const App *app, const Scene *sc, const Report *rep,
     }
     font_text(6.0f, y, bg, 0.7f, 1.0f, 0.7f, buf);
     y -= lbg;
+    /* line 2: speed (m/s * 3.6 = km/h), Mach, altitude above sea level and above the ground, vertical speed */
     SDL_snprintf(buf, sizeof(buf), "SPD %d KMH  M %.2f  ALT %d M  AGL %d M  VS %.1f M/S",
                  (int)(a->speed * 3.6f), a->mach, (int)a->pos.y, (int)a->agl, a->vsi);
     font_text(6.0f, y, bg, 0.7f, 1.0f, 0.7f, buf);
     y -= lbg;
     {
-        float fcap = a->def->fuel_cap > 1.0f ? a->def->fuel_cap : 1.0f;
+        /* line 3: fuel, flow and endurance (kg / (kg/s) / 60 = minutes; 999 when the flow is zero) */
+        float fcap = a->def->fuel_cap > 1.0f ? a->def->fuel_cap : 1.0f;     /* never divide by 0 */
         float pct = 100.0f * a->fuel / fcap;
         if (a->flameout)
             SDL_snprintf(buf, sizeof(buf), "FUEL 0 KG  FLAMEOUT");
@@ -672,9 +793,10 @@ static void draw_hud(const App *app, const Scene *sc, const Report *rep,
             font_text(6.0f, y, bg, 0.7f, 1.0f, 0.7f, buf);
     }
 
-    if (sc->cam.mode == CAM_COCKPIT)
+    if (sc->cam.mode == CAM_COCKPIT)                       /* a simple aiming cross in the cockpit view */
         text_center(w, (float)h * 0.5f - 4.0f * bg, bg, 0.8f, 1.0f, 0.8f, "+");
 
+    /* short messages when the flight model refused a command */
     if (a->flap_msg)
         text_center(w, (float)h * 0.34f, bg, 1.0f, 0.8f, 0.2f,
                     a->flap_msg == 1 ? "TOO FAST TO LOWER THE FLAPS" : "FLAPS OVER-SPEED - BLOWN BACK");
@@ -683,6 +805,7 @@ static void draw_hud(const App *app, const Scene *sc, const Report *rep,
                     a->chute_refused == 1 ? "TOO FAST FOR THE DRAG CHUTE"
                                           : "DRAG CHUTE: ONLY ON THE GROUND, WHILE MOVING");
 
+    /* the one big warning: crash > stall > "PULL UP" (under 5 s to impact at the present sink rate, below 400 m) */
     if (a->crashed) {
         SDL_snprintf(buf, sizeof(buf), "CRASHED - %s", a->crash_reason);
         text_center(w, (float)h * 0.30f, bg, 1.0f, 0.3f, 0.3f, buf);
@@ -695,7 +818,7 @@ static void draw_hud(const App *app, const Scene *sc, const Report *rep,
             text_center(w, (float)h * 0.30f, bg + 1.0f, 1.0f, 0.3f, 0.3f, "PULL UP");
     }
 
-    if (app->show_report) {
+    if (app->show_report) {                                /* F1: the capability report, under the statistics */
         y = 6.0f + lbg + lsm + 8.0f;
         for (i = 0; i < rep->nlines; i++)
             font_text(6.0f, y + (float)i * lsm, sm, 1.0f, 0.9f, 0.5f, rep->line[i]);
@@ -703,6 +826,14 @@ static void draw_hud(const App *app, const Scene *sc, const Report *rep,
     font_end();
 }
 
+/* Draws one complete frame. Order is important:
+ *   1. clear to the horizon colour (also the fog colour, so far terrain fades into the background);
+ *   2. projection: 60 degree vertical field of view, near plane 2 m, far plane = view range + 2 km;
+ *   3. sky (dome, stars, sun, moon) with only the camera rotation, so it is infinitely far;
+ *   4. the world with the full view matrix: fog, lights, terrain, objects, the aircraft;
+ *   5. particles (they need the finished depth buffer), then the HUD in 2D.
+ * 'tris' counts the triangles drawn, for the HUD. The terrain needs the camera data (TerrainView) to
+ * decide its level of detail from the size of triangles on screen. */
 static void render(const App *app, const Sky *sky, Scene *sc, const Report *rep, int w, int h)
 {
     double top, right;
@@ -717,7 +848,7 @@ static void render(const App *app, const Sky *sky, Scene *sc, const Report *rep,
     glMatrixMode(GL_PROJECTION);
     glLoadIdentity();
     top = 2.0 * m_tan(30.0f * PI_F / 180.0f);          /* near plane 2 m, 60 deg vertical FOV */
-    right = top * (double)w / (double)(h > 0 ? h : 1);
+    right = top * (double)w / (double)(h > 0 ? h : 1);     /* wider windows see more to the sides, not less up and down */
     vdist = terrain_range_dist(sc->terrain.range);
     glFrustum(-right, right, -top, top, 2.0, (double)vdist + 2000.0);
     glMatrixMode(GL_MODELVIEW);
@@ -731,7 +862,8 @@ static void render(const App *app, const Sky *sky, Scene *sc, const Report *rep,
     draw_stars(sky);
     draw_celestials(sky);
 
-    /* world */
+    /* world: from here on the depth buffer and back-face culling are on, with flat shading (every
+     * triangle one colour, the look of the project and cheaper than smooth shading) */
     glLoadMatrixf(view);
     glEnable(GL_DEPTH_TEST);
     glDepthFunc(GL_LEQUAL);
@@ -741,6 +873,8 @@ static void render(const App *app, const Sky *sky, Scene *sc, const Report *rep,
     glShadeModel(GL_FLAT);
     glPolygonMode(GL_FRONT_AND_BACK, app->wire ? GL_LINE : GL_FILL);
 
+    /* linear fog from 12 % of the view range to the end of it: the terrain disappears into the haze
+     * instead of being cut off at the far plane */
     if (app->fog_on) {
         fogc[0] = sky->horizon[0] * 0.92f; fogc[1] = sky->horizon[1] * 0.92f;
         fogc[2] = sky->horizon[2] * 0.92f; fogc[3] = 1.0f;
@@ -765,14 +899,19 @@ static void render(const App *app, const Sky *sky, Scene *sc, const Report *rep,
         glDisable(GL_LIGHTING);
     }
 
+    /* the terrain chooses its triangles from the camera; tan_v, aspect and vp_h let it work out how many
+     * pixels a triangle edge covers */
     tv.eye = sc->cam.pos; tv.fwd = sc->cam.fwd; tv.up = sc->cam.up; tv.right = sc->cam.right;
     tv.tan_v = m_tan(30.0f * PI_F / 180.0f);
     tv.aspect = (float)w / (float)(h > 0 ? h : 1);
     tv.vp_h = h;
     tris = terrain_draw(&sc->terrain, &tv);
 
+    /* the objects come right after the terrain: both are opaque and write the depth buffer */
     tris += objects_draw(&sc->objs, sc->cam.pos);        /* runway, buildings, vehicles */
 
+    /* the player's aircraft is drawn here and not by objects_draw(): it needs the gear, chute and flames.
+     * In the cockpit view the camera is inside it, so the model is not drawn at all. */
     if (sc->cam.mode != CAM_COCKPIT) {
         aircraft_matrix(sc->ac, mdl);
         glPushMatrix();
@@ -786,8 +925,8 @@ static void render(const App *app, const Sky *sky, Scene *sc, const Report *rep,
         draw_afterburner(sc->ac);
         if (sc->ac->chute_open > 0.01f) {
             glTranslatef(0.0f, 0.45f, 6.1f);                 /* attachment point at the tail */
-            glScalef(sc->ac->chute_open, sc->ac->chute_open, sc->ac->chute_open);
-            glDisable(GL_CULL_FACE);
+            glScalef(sc->ac->chute_open, sc->ac->chute_open, sc->ac->chute_open);   /* grows as it inflates */
+            glDisable(GL_CULL_FACE);                         /* a thin canopy is seen from both sides */
             mesh_draw(&sc->ac_chute);
             glEnable(GL_CULL_FACE);
             tris += sc->ac_chute.ntri;
@@ -795,7 +934,9 @@ static void render(const App *app, const Sky *sky, Scene *sc, const Report *rep,
         glPopMatrix();
     }
 
-    /* particles last: opaque projectile lines, then the semi-transparent sprites */
+    /* particles last: opaque projectile lines, then the semi-transparent sprites. They must come
+     * after everything opaque, so the depth buffer already holds the scene (a smoke puff behind a hill
+     * or a building is then correctly hidden) and the blending has something to blend with. */
     glDisable(GL_LIGHTING);
     glPolygonMode(GL_FRONT_AND_BACK, GL_FILL);
     particles_draw(&sc->parts, &tv, vdist);
@@ -807,8 +948,9 @@ static void render(const App *app, const Sky *sky, Scene *sc, const Report *rep,
 /* ------------------------------------------------------------------ */
 /* model loading                                                       */
 
-/* Loads the airframe (and gear) OBJ of an aircraft; falls back to the built-in
- * low-poly model when the data folder cannot be found. */
+/* Loads one OBJ file that the game cannot run without. If it cannot be found, shows an error box that
+ * lists the folders that were searched (so the user can see where the data folder should be) and returns 0;
+ * the caller then cleans up and exits. (There is no built-in fallback model any more.) */
 static int load_required(const char *file, Mesh *m)
 {
     char dirs[1024], msg[1600];
@@ -824,7 +966,9 @@ static int load_required(const char *file, Mesh *m)
     return 0;
 }
 
-/* Returns 0 after showing a fatal error when a required model is missing. */
+/* Loads the airframe, and the gear and chute models if the aircraft definition names them (they are
+ * separate files because they are drawn only while the gear is down / the chute is out).
+ * Returns 0 after showing a fatal error when a required model is missing. */
 static int load_aircraft_meshes(const AircraftDef *d, Mesh *body, Mesh *gear, Mesh *chute)
 {
     mesh_init(body);
@@ -842,9 +986,10 @@ static int load_aircraft_meshes(const AircraftDef *d, Mesh *body, Mesh *gear, Me
 /* ------------------------------------------------------------------ */
 /* command line                                                        */
 
-#define DEFAULT_W 640
+#define DEFAULT_W 640            /* small on purpose: software renderers (AROS) are limited by fill rate */
 #define DEFAULT_H 480
 
+/* The values of the command line options, set by parse_args(). */
 typedef struct Options {
     int width, height;
     int fullscreen;
@@ -856,6 +1001,8 @@ typedef struct Options {
     int map_only;         /* make / save the map, then exit without a window */
 } Options;
 
+/* The --help text. Printed in two printf calls because C89 compilers only guarantee string literals
+ * of about 500 characters. */
 static void print_usage(const char *prog)
 {
     printf("JetSim - Fiat G.91Y flight simulator\n\n"
@@ -877,7 +1024,10 @@ static void print_usage(const char *prog)
            "  -?, --help         show this help\n", TERRAIN_DEFAULT_SEED);
 }
 
-/* returns 1 = run, 0 = exit normally (help), -1 = exit with an error */
+/* Reads the command line into *o (which main() has filled with the defaults first). Options that take
+ * a value are only accepted when there is a next argument; an unknown or incomplete option prints the
+ * usage and fails, so a typo is never silently ignored. The resolution and frame cap are range checked.
+ * returns 1 = run, 0 = exit normally (help), -1 = exit with an error */
 static int parse_args(int argc, char *argv[], Options *o)
 {
     int i, w, h;
@@ -935,6 +1085,8 @@ static int parse_args(int argc, char *argv[], Options *o)
 
 /* ------------------------------------------------------------------ */
 
+/* Debug builds only: report any OpenGL error flagged since the last check, with the place it was found
+ * (errors stay flagged until read, so check after each major phase). In release builds this vanishes. */
 #ifdef _DEBUG
 static void gl_check(const char *where)
 {
@@ -946,6 +1098,12 @@ static void gl_check(const char *where)
 #define gl_check(where) ((void)0)
 #endif
 
+/* Start-up, the main loop and shutdown.
+ *
+ * The loop follows the classic "fix your timestep" pattern: each pass measures how much real time the last
+ * frame took and adds it to an accumulator; the simulation then runs in as many FIXED 1/60 s steps as the
+ * accumulator holds, and one frame is drawn. The physics therefore behaves the same at 20 or 200 fps (the
+ * flight model and particles were tuned for a constant step) and a slow frame just runs several steps. */
 int main(int argc, char *argv[])
 {
     Input in;
@@ -977,12 +1135,14 @@ int main(int argc, char *argv[])
     memset(&in, 0, sizeof(in));
     memset(&app, 0, sizeof(app));
     memset(&ctl, 0, sizeof(ctl));
-    ctl.throttle_set = -1.0f;
-    app.hour = 15.5f;
+    ctl.throttle_set = -1.0f;              /* < 0 = "no absolute throttle setting from a joystick axis" */
+    app.hour = 15.5f;                      /* start in the afternoon */
     app.fog_on = 1;
     app.light_on = 1;
     app.show_report = 0;
 
+    /* The terrain comes first, before any window exists: generating it takes seconds, and --map-only
+     * (make or convert a map file, then quit) must work on a machine with no display. */
     if (opt.map_in) {
         printf("Loading map %s ...\n", opt.map_in);
         if (!terrain_load(&sc->terrain, opt.map_in)) {
@@ -1008,7 +1168,7 @@ int main(int argc, char *argv[])
         terrain_free(&sc->terrain);
         return 0;
     }
-    terrain_make_current(&sc->terrain);
+    terrain_make_current(&sc->terrain);        /* terrain_height() (used by the physics) reads this terrain */
 
     if (!plat_init(TITLE, opt.width, opt.height, opt.fullscreen)) {
         terrain_free(&sc->terrain);
@@ -1018,10 +1178,10 @@ int main(int argc, char *argv[])
     DBG(("options: %dx%d fullscreen %d fps cap %d vsync %d", opt.width, opt.height,
          opt.fullscreen, opt.fps_cap, opt.vsync));
     app.vsync = plat_set_vsync(opt.vsync);
-    target_ms = opt.fps_cap > 0 ? (unsigned long)(1000 / opt.fps_cap) : 0;
+    target_ms = opt.fps_cap > 0 ? (unsigned long)(1000 / opt.fps_cap) : 0;     /* ms per frame for the cap, 0 = none */
 
     font_init();
-    assets_init(opt.data_dir);
+    assets_init(opt.data_dir);             /* from here on data files are found (models, scenario) */
     if (!load_aircraft_meshes(&DEF_G91Y, &sc->ac_mesh, &sc->ac_gear, &sc->ac_chute)) {
         mesh_free(&sc->ac_mesh);
         mesh_free(&sc->ac_gear);
@@ -1030,6 +1190,10 @@ int main(int argc, char *argv[])
         plat_shutdown();
         return 1;
     }
+    /* step 5 start-up order: the object list first; then the object models (a missing model only
+     * hides that object type); then tell the physics which list to ask for collisions
+     * (world_set_objects) and build its air table from the current weather (world_physics_refresh);
+     * only then create the player's aircraft, as the first object. */
     objects_init(&sc->objs);
     objects_defs_load();
     world_set_objects(&sc->objs);
@@ -1039,7 +1203,7 @@ int main(int argc, char *argv[])
         plat_fatal("Cannot create the player's aircraft (out of memory?).");
         return 1;
     }
-    particles_init(&sc->parts, 0, &sc->objs);
+    particles_init(&sc->parts, 0, &sc->objs);        /* 0 = default maximum (4000 particles) */
     reset_flight(sc);
     query_caps(&rep, app.vsync);
     gl_check("init");
@@ -1050,9 +1214,13 @@ int main(int argc, char *argv[])
         now = plat_ticks();
         frame_ms = (double)(now - last);
         last = now;
+        /* Cap a long frame (window dragged, debugger stop, disk stall) at 250 ms: otherwise the accumulator
+         * would hold seconds of time and the game would freeze while it catches up. The simulation just
+         * runs a little slower than real time after such a hiccup. */
         if (frame_ms > 250.0) frame_ms = 250.0;
-        dtf = (float)(frame_ms / 1000.0);
+        dtf = (float)(frame_ms / 1000.0);       /* the frame time, for things that ramp per frame (keys, zoom) */
 
+        /* input: in.pressed = went down since the last poll (one-shot actions), in.down = held (continuous) */
         plat_poll(&in);
         if (in.pressed[KEY_ESC])   in.quit = 1;
         if (in.pressed[KEY_SPACE]) app.paused = !app.paused;
@@ -1087,7 +1255,10 @@ int main(int argc, char *argv[])
         if (in.down[KEY_KP_PLUS])  camera_zoom(&sc->cam, 1.0f - 1.2f * dtf);
         if (in.down[KEY_KP_MINUS]) camera_zoom(&sc->cam, 1.0f + 1.2f * dtf);
 
-        /* flight controls: keys ramp smoothly, a joystick (if present) adds to them */
+        /* flight controls: keys ramp smoothly, a joystick (if present) adds to them.
+         * kp / kr / ky are the smoothed key deflections (they live across frames); a key ramps in at
+         * 3..4 per second and back to centre faster (6..8 per second). Down arrow = stick back = pitch +1.
+         * The throttle keys do not set the throttle but its RATE of change (0.4 per second). */
         tgt = (in.down[KEY_DOWN] ? 1.0f : 0.0f) - (in.down[KEY_UP] ? 1.0f : 0.0f);
         kp = approach(kp, tgt, tgt != 0.0f ? 3.0f : 6.0f, dtf);
         tgt = (in.down[KEY_RIGHT] ? 1.0f : 0.0f) - (in.down[KEY_LEFT] ? 1.0f : 0.0f);
@@ -1100,7 +1271,7 @@ int main(int argc, char *argv[])
         ctl.brake = in.down[KEY_B] ? 1.0f : 0.0f;
         ctl.throttle_rate = ((in.down[KEY_W] ? 1.0f : 0.0f) - (in.down[KEY_S] ? 1.0f : 0.0f)) * 0.4f;
         ctl.throttle_set = -1.0f;
-        if (in.joy_present) {
+        if (in.joy_present) {                  /* the joystick adds to the keys; the sums are clamped to -1..1 */
             ctl.roll  = m_clampf(ctl.roll  + deadzone(in.joy_axis[JOY_AXIS_ROLL]), -1.0f, 1.0f);
             ctl.pitch = m_clampf(ctl.pitch + deadzone(in.joy_axis[JOY_AXIS_PITCH]), -1.0f, 1.0f);
             if (JOY_AXIS_YAW >= 0)
@@ -1109,6 +1280,9 @@ int main(int argc, char *argv[])
             if (JOY_AXIS_THROTTLE >= 0)
                 ctl.throttle_set = m_clampf((1.0f - in.joy_axis[JOY_AXIS_THROTTLE]) * 0.5f, 0.0f, 1.0f);
         }
+        /* one-shot commands: set here on the key press, and cleared inside the simulation step that
+         * consumes them (below), so a press is never lost if a frame happens to run no step, nor
+         * delivered twice if it runs several */
         if (in.pressed[KEY_P])
             ctl.chute_toggle = 1;
         if (in.pressed[KEY_F])
@@ -1122,10 +1296,15 @@ int main(int argc, char *argv[])
             ctl.ab_toggle = 1;
 
         accum += frame_ms;
-        while (accum >= SIM_DT_MS) {
+        while (accum >= SIM_DT_MS) {                      /* as many fixed steps as the elapsed time allows */
             float dt = (float)(SIM_DT_MS / 1000.0);
-            if (!app.paused) {
+            if (!app.paused) {                            /* paused: the world stands still, the camera does not */
                 app.time += dt;
+                /* Order of one fixed step. The aircraft moves first; the object list mirrors its new
+                 * pose; then the things that depend on it: weapons (launch from the new muzzle
+                 * positions), effects (dust under the new position), the other objects (vehicles drive,
+                 * wrecks smoke), and last the particles (projectiles fly and may hit what the objects
+                 * just did this step). The fire keys are read as "held down", not as one-shot presses. */
                 aircraft_step(sc->ac, &ctl, dt);
                 objects_sync_aircraft(&sc->objs);
                 weapons_update(&sc->weap, sc->ac, sc->player_id, &sc->parts,
@@ -1139,22 +1318,24 @@ int main(int argc, char *argv[])
                 ctl.ab_toggle = 0;
                 ctl.chute_toggle = 0;
                 ctl.flap_toggle = 0;
-                if (app.tod_auto) app.hour += dt * 0.5f;
+                if (app.tod_auto) app.hour += dt * 0.5f;       /* F6 automatic time: half an hour per second */
             }
             camera_update(&sc->cam, sc->ac, dt);   /* also while paused: inspect the model */
-            if (in.down[KEY_RBRACKET]) app.hour += dt * 2.0f;
+            if (in.down[KEY_RBRACKET]) app.hour += dt * 2.0f;      /* ] and [ : 2 hours per second, also when paused */
             if (in.down[KEY_LBRACKET]) app.hour -= dt * 2.0f;
-            if (app.hour >= 24.0f) app.hour -= 24.0f;
+            if (app.hour >= 24.0f) app.hour -= 24.0f;              /* wrap round midnight */
             if (app.hour < 0.0f)   app.hour += 24.0f;
             accum -= SIM_DT_MS;
         }
 
+        /* drawing: once per frame, with whatever state the last step left (no interpolation between steps) */
         sky_update(&sky, app.hour);
-        plat_size(&w, &h);
+        plat_size(&w, &h);                    /* the window may have been resized: ask every frame */
         render(&app, &sky, sc, &rep, w, h);
         gl_check("render");
         plat_swap();
 
+        /* frame statistics for the HUD: average over half a second so the numbers are readable */
         fps_frames++;
         fps_acc += frame_ms;
         if (fps_acc >= 500.0) {
@@ -1166,7 +1347,9 @@ int main(int argc, char *argv[])
             fps_acc = 0.0;
         }
 
-        /* frame cap: some drivers (AROS) ignore vsync, so the app paces itself */
+        /* frame cap: some drivers (AROS) ignore vsync, so the app paces itself: sleep for whatever is left
+         * of the frame's time slot (measured from the start of this frame). Sleeping also leaves the CPU
+         * to other programs. */
         if (target_ms > 0) {
             frame_end = plat_ticks();
             if (frame_end - now < target_ms)
@@ -1177,6 +1360,8 @@ int main(int argc, char *argv[])
     mesh_free(&sc->ac_mesh);
     mesh_free(&sc->ac_gear);
     mesh_free(&sc->ac_chute);
+    /* release in reverse order of creation: particles (they point at the objects), the object list
+     * (also frees the player's Aircraft), then the shared object models */
     particles_free(&sc->parts);
     objects_free(&sc->objs);
     objects_defs_free();

@@ -1,0 +1,3636 @@
+diff --git a/docs/PROJECT_BRIEF.md b/docs/PROJECT_BRIEF.md
+index 50b0c12..1c2075e 100644
+--- a/docs/PROJECT_BRIEF.md
++++ b/docs/PROJECT_BRIEF.md
+@@ -104,6 +104,7 @@ making the range work again (cap sharpness or scale the target with the range),
+ - 32: view range fixed at 128 km (F8 key removed; `terrain_set_range()` and the 4 ranges stay in terrain.c for later). Note: the LOD aims at a triangle target whatever the range, so a shorter range gives finer terrain, not a faster frame; if ranges come back, cap the pixel threshold from below or scale the target with the range.
+ - 33: brief and README updated for the end of step 4 (step 4 done, step 5 to be defined).
+ - 34: step 5: `darray`, `objects`, `particles`, `weapons`, `effects`, `world` rewrite, scenario file and 3 object models, X/V keys, headless test, README and brief.
++- 35: comments only, in every source file (`src/*.c`, a few headers): each module and function now says what it does and why (physics formulas, units, conventions, LOD and generator stages, loop order). The code is unchanged (checked by comparing the code with comments removed).
+ 
+ ## Tools
+ `python3 tools/gen_g91y.py` regenerates the G.91Y OBJ files from `tools/g91y_fbx_parts.json`
+diff --git a/src/aircraft_defs.c b/src/aircraft_defs.c
+index 0d2dbf6..b784f6c 100644
+--- a/src/aircraft_defs.c
++++ b/src/aircraft_defs.c
+@@ -4,6 +4,10 @@
+  * add a def here. Body axes: x right, y up, z back. */
+ #include "flight.h"
+ 
++/* The initialiser is positional: the values follow the field order of AircraftDef in flight.h (names
++ * first, then mass and aerodynamics, handling, geometry, and last the gun and rocket positions), so
++ * keep that order when adding a def. Positions are in body axes, metres, origin at the centre of
++ * gravity, +x right, +y up, +z BACK (the nose is at negative z). */
+ const AircraftDef DEF_G91Y = {
+     "FIAT G.91Y",
+     "aircraft/g91y.obj",
+@@ -22,7 +26,7 @@ const AircraftDef DEF_G91Y = {
+     18.1f,          /* wing area m^2 */
+     24240.0f,       /* dry thrust N: 2 x J85-GE-13A 12.12 kN */
+     36300.0f,       /* afterburner thrust N: 2 x 18.15 kN */
+-    2,
++    2,              /* number of nozzles (afterburner flames are drawn at each) */
+     {   {-0.27f, -0.06f, 5.83f },       /* left nozzle exit */
+         { 0.27f, -0.06f, 5.83f } },     /* right nozzle exit */
+     0.24f,          /* nozzle radius */
+@@ -38,11 +42,11 @@ const AircraftDef DEF_G91Y = {
+     1.0f,           /* max pitch rate rad/s */
+     0.35f,          /* yaw rate rad/s */
+     7.0f,           /* g limit */
+-    3,
++    3,              /* wheels; the order matters: nose, left main, right main (flight.c relies on it) */
+     {   { 0.00f, -1.55f, -2.72f },     /* nose wheel */
+         {-1.38f, -1.55f,  0.72f },     /* left main */
+         { 1.38f, -1.55f,  0.72f } },   /* right main */
+-    9,
++    9,              /* crash points: touching the ground or a solid object with any of these is a crash */
+     {   { 0.00f,  0.15f, -5.30f },     /* nose tip */
+         {-4.50f, -0.43f,  2.80f },     /* left wing tip */
+         { 4.50f, -0.43f,  2.80f },     /* right wing tip */
+diff --git a/src/assets.c b/src/assets.c
+index 21e1dfb..bc26394 100644
+--- a/src/assets.c
++++ b/src/assets.c
+@@ -1,13 +1,23 @@
++/* assets.c - finds and reads the game's data files (models, scenario, ...).
++ *
++ * The program may be started from many places: from the project folder, from the IDE's bin/Debug,
++ * from a release folder, or from AROS with the data next to the executable. Instead of one fixed path,
++ * assets_init() builds a short list of folders to try and assets_read() uses the first one that holds
++ * the file. Files are read with SDL_RWops (not fopen) so the same code works on every platform SDL
++ * supports. A file name is always relative to the data folder, e.g. "aircraft/g91y.obj". */
+ #include "glh.h"
+ #include "assets.h"
+ 
+ #define MAX_DIRS 6
+ #define PATH_LEN 512
+ 
+-static char g_dirs[MAX_DIRS][PATH_LEN];
++static char g_dirs[MAX_DIRS][PATH_LEN];     /* folders to search, each ending in '/' (or ':' on AROS) */
+ static int  g_ndirs = 0;
+-static char g_last[PATH_LEN];
++static char g_last[PATH_LEN];               /* folder the last successful read came from */
+ 
++/* Appends a folder to the search list (ignored if the list is full or the name is empty) and makes sure
++ * it ends with a separator, so "dir" + "file" can simply be concatenated. ':' also counts as a
++ * separator: an Amiga/AROS volume name such as "Work:" is already a complete prefix. */
+ static void add_dir(const char *d)
+ {
+     size_t n;
+@@ -20,6 +30,9 @@ static void add_dir(const char *d)
+     g_ndirs++;
+ }
+ 
++/* Builds the search list, in priority order: the --data folder if one was given, then "data",
++ * "../data" and "../../data" relative to the working directory (so running from bin/Debug of the IDE
++ * still finds the project's data folder), and finally "data" next to the executable. */
+ void assets_init(const char *override_dir)
+ {
+     char *base;
+@@ -39,6 +52,9 @@ void assets_init(const char *override_dir)
+     }
+ }
+ 
++/* Reads a whole file into a new buffer with a NUL added after the data, so text files can be used as
++ * C strings directly. Tries each folder in turn. Returns NULL if no folder has it; the caller releases
++ * the buffer with assets_free(). *size (if given) is the length without the NUL. */
+ char *assets_read(const char *name, size_t *size)
+ {
+     char path[PATH_LEN];
+@@ -70,16 +86,20 @@ char *assets_read(const char *name, size_t *size)
+     return NULL;
+ }
+ 
++/* The buffer came from SDL_malloc, so it is freed with SDL_free. */
+ void assets_free(void *p)
+ {
+     SDL_free(p);
+ }
+ 
++/* Folder the last successful assets_read() found its file in (for log messages). */
+ const char *assets_last_dir(void)
+ {
+     return g_last;
+ }
+ 
++/* Writes the folder list, one per line, into buf: used in the "file not found" error box so the user
++ * can see where the game looked. */
+ void assets_search_list(char *buf, int size)
+ {
+     int i, n = 0;
+diff --git a/src/atmos.c b/src/atmos.c
+index acf6346..779cbaf 100644
+--- a/src/atmos.c
++++ b/src/atmos.c
+@@ -1,18 +1,33 @@
++/* atmos.c - the air: temperature, pressure, density and speed of sound against altitude.
++ *
++ * Everything the flight model needs from the atmosphere comes from here: density sets lift, drag and
++ * thrust, the speed of sound gives the Mach number (wave drag, ram effect). The model is the standard
++ * atmosphere with one change: the ground temperature is a parameter (default a hot desert day, 35 C)
++ * instead of the standard 15 C, because the game is set in the desert and hot air is thin air.
++ *   - Troposphere (up to 11 km): temperature falls linearly with height (6.5 K per km), and the
++ *     pressure follows from the hydrostatic equation for that temperature profile.
++ *   - Above 11 km (the tropopause): constant temperature, pressure falls exponentially.
++ *   - Density from the ideal gas law, with the small effect of water vapour (moist air is lighter).
++ * Altitudes are metres above sea level; negative values are treated as 0. */
+ #include "vmath.h"
+ #include "atmos.h"
+ 
+-#define P_STD      101325.0f
+-#define RHO_STD    1.225f
+-#define LAPSE      0.0065f
+-#define R_DRY      287.058f
+-#define R_VAP      461.495f
+-#define G0         9.80665f
+-#define H_TROP     11000.0f
++#define P_STD      101325.0f       /* standard sea-level pressure, Pa */
++#define RHO_STD    1.225f          /* standard sea-level density, kg/m^3 (the reference for "sigma") */
++#define LAPSE      0.0065f         /* temperature lapse rate in the troposphere, K per metre */
++#define R_DRY      287.058f        /* specific gas constant of dry air, J/(kg K) */
++#define R_VAP      461.495f        /* specific gas constant of water vapour, J/(kg K) */
++#define G0         9.80665f        /* standard gravity, m/s^2 */
++#define H_TROP     11000.0f        /* top of the troposphere, m */
+ 
++/* The day's weather, changed by atmos_set(): defaults = a dry desert day. */
+ static float g_t0 = 308.15f;       /* ground temperature, K (35 C) */
+-static float g_rh = 0.10f;
+-static float g_p0 = P_STD;
++static float g_rh = 0.10f;         /* relative humidity at the ground, 0..1 */
++static float g_p0 = P_STD;         /* sea-level pressure, Pa */
+ 
++/* Sets the weather of the day (ground temperature in deg C, relative humidity 0..1, sea-level
++ * pressure in Pa; a pressure <= 0 leaves it unchanged). Anything that caches air values (the
++ * particle table in world.c) must be refreshed afterwards: world_physics_refresh(). */
+ void atmos_set(float ground_temp_c, float rel_humidity, float sea_level_pa)
+ {
+     g_t0 = ground_temp_c + 273.15f;
+@@ -21,7 +36,10 @@ void atmos_set(float ground_temp_c, float rel_humidity, float sea_level_pa)
+         g_p0 = sea_level_pa;
+ }
+ 
+-/* temperature and pressure with the day's ground temperature as the base */
++/* Temperature and pressure at height h, with the day's ground temperature as the base.
++ *  Troposphere: T = T0 - L*h, and p = p0 * (T/T0)^(g / (R*L)). The exponent comes from integrating the
++ *  hydrostatic equation dp = -rho*g*dh with rho = p/(R*T) while T falls linearly (about 5.26 for dry air).
++ *  Above the tropopause: T stays at its value there and p = p_trop * exp(-g*dh / (R*T)). */
+ static void tp(float h, float *t, float *p)
+ {
+     float ht = h < 0.0f ? 0.0f : h;
+@@ -38,6 +56,13 @@ static void tp(float h, float *t, float *p)
+     }
+ }
+ 
++/* Fills in the air state at an altitude. Humidity: the saturation vapour pressure es comes from the
++ * Magnus formula, the actual vapour pressure e is the relative humidity times es, and the humidity
++ * is assumed to thin out with height (a scale height of 2.5 km), since moist air stays near the
++ * ground. Density is the sum of the two gases, each obeying the ideal gas law at its partial
++ * pressure: rho = (p - e)/(R_dry*T) + e/(R_vap*T). The speed of sound is sqrt(gamma*R*T) with gamma =
++ * 1.4 and the dry-air R (the effect of humidity on it is negligible here). sigma = rho / 1.225 is the
++ * density ratio that the engine model uses. */
+ void atmos_get(float alt_m, AirData *out)
+ {
+     float t, p, tc, es, e, rho;
+@@ -48,7 +73,7 @@ void atmos_get(float alt_m, AirData *out)
+     tc = t - 273.15f;
+     es = 611.2f * m_exp(17.62f * tc / (243.12f + tc));
+     e = g_rh * m_exp(-h / 2500.0f) * es;
+-    if (e > 0.5f * p) e = 0.5f * p;
++    if (e > 0.5f * p) e = 0.5f * p;                /* safety limit for absurd temperatures */
+     rho = (p - e) / (R_DRY * t) + e / (R_VAP * t);
+     out->temp_k = t;
+     out->pressure = p;
+diff --git a/src/camera.c b/src/camera.c
+index b3f855f..54f1c44 100644
+--- a/src/camera.c
++++ b/src/camera.c
+@@ -1,6 +1,14 @@
++/* camera.c - the chase / cockpit camera.
++ *
++ * The camera is a position plus an orthonormal basis (right, up, fwd), like every other oriented
++ * thing in the game, so it can roll and loop with the aircraft: there is no "up is always +Y"
++ * assumption. In chase mode it orbits the aircraft (azimuth, elevation, distance), and both the
++ * attitude it follows and the orbit parameters are smoothed so it glides instead of snapping. */
+ #include "camera.h"
+ #include "world.h"
+ 
++/* Puts the camera on the default chase view, already settled on the aircraft (no glide at start),
++ * so the first frame after a restart does not sweep in from the old position. */
+ void camera_init(Camera *c, const Aircraft *a)
+ {
+     c->mode = CAM_CHASE;
+@@ -18,6 +26,7 @@ void camera_init(Camera *c, const Aircraft *a)
+     camera_update(c, a, 0.0f);
+ }
+ 
++/* Chase -> cockpit -> chase... (C key). */
+ void camera_next_mode(Camera *c)
+ {
+     c->mode = (c->mode + 1) % CAM_MODES;
+@@ -27,6 +36,8 @@ void camera_next_mode(Camera *c)
+ #define DEF_EL    0.2810f         /* atan(5.5 / 19) */
+ #define DEF_LOOK  14.0f           /* the default view looks 14 m ahead of the aircraft */
+ 
++/* The normal chase view: directly behind (azimuth 0), looking slightly down at the aircraft.
++ * Only the TARGET values are set; camera_update() glides the real ones to them. */
+ void camera_default_view(Camera *c)
+ {
+     c->mode = CAM_CHASE;
+@@ -36,6 +47,8 @@ void camera_default_view(Camera *c)
+     c->t_look = DEF_LOOK;
+ }
+ 
++/* Orbit view for inspecting the aircraft (keypad keys): azimuth and elevation in degrees, converted
++ * to radians (0.0174533 = pi / 180). */
+ void camera_set_view(Camera *c, float az_deg, float el_deg)
+ {
+     c->mode = CAM_CHASE;
+@@ -44,6 +57,8 @@ void camera_set_view(Camera *c, float az_deg, float el_deg)
+     c->t_look = 0.0f;                         /* inspect views look at the aircraft itself */
+ }
+ 
++/* Zoom: scales the orbit distance, limited to 8..90 m so the camera can neither sit inside the
++ * aircraft nor lose it. */
+ void camera_zoom(Camera *c, float factor)
+ {
+     c->t_dist = m_clampf(c->t_dist * factor, 8.0f, 90.0f);
+@@ -57,17 +72,36 @@ static float wrap_pi(float d)
+     return d;
+ }
+ 
++/* Moves the direction 'cur' a fraction k (0..1) of the way towards 'target' and renormalises:
++ * a cheap spherical-ish interpolation, good for the small steps taken each frame. */
+ static Vec3 blend_dir(Vec3 cur, Vec3 target, float k)
+ {
+     return v3_norm(v3_add(v3_scale(cur, 1.0f - k), v3_scale(target, k)));
+ }
+ 
++/* Updates the camera for one frame (called with the frame time, not the fixed physics step, so the
++ * camera stays smooth at any frame rate).
++ *
++ * Smoothing: k = 1 - exp(-dt * rate) is the frame-rate independent form of "move a fraction towards
++ * the target every frame": after one second the remaining error is exp(-rate) whatever the dt.
++ * The chase attitude follows the aircraft's forward vector at rate 4 and its up vector at rate 2
++ * (slower, so a roll does not whip the horizon around), and the orbit parameters glide at rate 7.
++ *
++ * Orbit geometry (chase): 'away' is the horizontal-in-aircraft-frame direction pointing away from the
++ * camera, rotated by the azimuth (0 = camera behind, 90 = camera on the right, 180 = in front). The
++ * camera sits at: aircraft position + dist * (-away * cos(el) + up * sin(el)). It looks at a point
++ * 'look' metres ahead of the aircraft (the default 14 m puts the aircraft low in the picture so the
++ * view ahead is clear). The camera never goes below the ground + 2.5 m.
++ * The screen-up hint is built from the orbit angles so that it remains perpendicular to the view
++ * even when looking straight down from above; the final basis is then re-orthogonalised. */
+ void camera_update(Camera *c, const Aircraft *a, float dt)
+ {
+     Vec3 target, f, u, r;
+     float gh, k;
+ 
+     if (c->mode == CAM_COCKPIT) {
++        /* the pilot's eye in body axes: 0.78 m above and 1.7 m ahead of the centre of gravity (z is
++         * back, so ahead is negative); the view is rigidly attached, with no smoothing */
+         c->pos = aircraft_point(a, v3(0.0f, 0.78f, -1.7f));
+         f = a->fwd;
+         u = a->up;
+@@ -104,13 +138,18 @@ void camera_update(Camera *c, const Aircraft *a, float dt)
+         hint = v3_add(v3_scale(c->chase_up, ce), v3_scale(away, se));
+         u = hint;
+     }
+-    r = v3_norm(v3_cross(f, u));
++    r = v3_norm(v3_cross(f, u));                    /* rebuild a clean orthonormal basis from f and the up hint */
+     u = v3_cross(r, f);
+     c->fwd = f;
+     c->up = u;
+     c->right = r;
+ }
+ 
++/* The camera's rotation as a column-major 4x4 matrix (OpenGL layout) for glMultMatrixf. A view matrix
++ * is the INVERSE of the camera's own placement, and the inverse of a rotation is its transpose: the
++ * rows of the matrix are the camera axes right, up and -fwd (OpenGL looks down -Z), so the world is
++ * rotated into the camera frame. Used alone for the sky, which must turn with the camera but never
++ * move with it. */
+ void camera_rotation_matrix(const Camera *c, float m[16])
+ {
+     m[0] = c->right.x; m[4] = c->right.y; m[8]  = c->right.z; m[12] = 0.0f;
+@@ -119,6 +158,8 @@ void camera_rotation_matrix(const Camera *c, float m[16])
+     m[3] = 0.0f;       m[7] = 0.0f;       m[11] = 0.0f;       m[15] = 1.0f;
+ }
+ 
++/* Full view matrix: the rotation above plus the translation -R * position (the third row uses +fwd
++ * because the third axis is -fwd). Load it first, then draw world objects at their world positions. */
+ void camera_view_matrix(const Camera *c, float m[16])
+ {
+     camera_rotation_matrix(c, m);
+diff --git a/src/darray.c b/src/darray.c
+index 885c6db..39e6c28 100644
+--- a/src/darray.c
++++ b/src/darray.c
+@@ -1,7 +1,23 @@
++/* darray.c - a small growable array of fixed-size elements (C89).
++ *
++ * Why it exists: the object list and the particle list both need "a pile of identical structs
++ * that grows and shrinks while the game runs". Writing the growth and removal logic once keeps
++ * those two modules short and means there is one place to look for memory bugs.
++ *
++ * Design choices:
++ *  - Elements are stored BY VALUE in one block of memory (not as a list of pointers), so walking
++ *    the array is cache friendly, which matters with thousands of particles on a slow machine.
++ *  - The price: the block may move when it grows, so a pointer to an element is only valid until
++ *    the next da_push(). Callers keep indices or ids instead (see objects.h and particles.h).
++ *  - The optional 'max' makes the array refuse to grow. The particle system uses it as a hard
++ *    memory/speed cap (da_push() then returns NULL and the caller decides what to do).
++ *  - Growth doubles the capacity (amortised O(1) per push). Memory is never shrunk: the game
++ *    reuses it all the time, so releasing it would only cause realloc churn. */
+ #include <stdlib.h>
+ #include <string.h>
+ #include "darray.h"
+ 
++/* Starts an empty array. No memory is allocated until the first push. */
+ void da_init(DArray *a, int esize, int max)
+ {
+     a->data = NULL;
+@@ -11,12 +27,16 @@ void da_init(DArray *a, int esize, int max)
+     a->max = max;
+ }
+ 
++/* Releases the memory and leaves a valid empty array (esize and max are kept, so it can be reused). */
+ void da_free(DArray *a)
+ {
+     free(a->data);
+     da_init(a, a->esize, a->max);
+ }
+ 
++/* Appends one element, zero-filled (callers rely on that: a new Particle or Object starts with
++ * every field 0 and only sets what it needs). Returns NULL when the array is at its 'max' or the
++ * system is out of memory; in both cases the array is left unchanged. */
+ void *da_push(DArray *a)
+ {
+     unsigned char *p;
+@@ -25,12 +45,13 @@ void *da_push(DArray *a)
+     if (a->max > 0 && a->n >= a->max)
+         return NULL;
+     if (a->n >= a->cap) {
++        /* full: double the block (32 elements to start with), but never beyond 'max' */
+         ncap = a->cap ? a->cap * 2 : 32;
+         if (a->max > 0 && ncap > a->max)
+             ncap = a->max;
+         p = (unsigned char *)realloc(a->data, (size_t)ncap * (size_t)a->esize);
+         if (!p)
+-            return NULL;
++            return NULL;                    /* realloc failed: the old block is still valid */
+         a->data = p;
+         a->cap = ncap;
+     }
+@@ -40,6 +61,9 @@ void *da_push(DArray *a)
+     return p;
+ }
+ 
++/* Fast removal: the LAST element is copied into the hole, so the order changes but the cost is
++ * constant. This is what the particle system uses (hundreds die every second and their order
++ * does not matter). Out-of-range indices are ignored. */
+ void da_remove_swap(DArray *a, int i)
+ {
+     if (i < 0 || i >= a->n)
+@@ -50,6 +74,8 @@ void da_remove_swap(DArray *a, int i)
+     a->n--;
+ }
+ 
++/* Order-preserving removal: everything after element i moves down one place (O(n)).
++ * For lists where the order matters; memmove, not memcpy, because the ranges overlap. */
+ void da_remove_keep(DArray *a, int i)
+ {
+     if (i < 0 || i >= a->n)
+@@ -59,6 +85,7 @@ void da_remove_keep(DArray *a, int i)
+     a->n--;
+ }
+ 
++/* Empties the array but keeps its memory for the next round (used when a flight is restarted). */
+ void da_clear(DArray *a)
+ {
+     a->n = 0;
+diff --git a/src/effects.c b/src/effects.c
+index b87e16b..357c5e0 100644
+--- a/src/effects.c
++++ b/src/effects.c
+@@ -1,11 +1,19 @@
++/* effects.c - particle effects that belong to the player's aircraft itself.
++ *
++ * (Effects of the world - burning wrecks, explosions, impacts - are made by objects.c and
++ * particles.c.) Each effect here is a rule that watches the aircraft's state and spawns
++ * particles at a rate that depends on it; the particle system then does the physics. */
+ #include "effects.h"
+ #include "world.h"
+ 
++/* The paved runway: no dust there. The runway model is 44 m wide and 2100 m long, centred on the
++ * origin; the limits here (52 m x 2120 m) leave a small margin for the edges. */
+ static int on_paved(Vec3 p)             /* the runway and its apron */
+ {
+     return m_fabs(p.x) < 26.0f && m_fabs(p.z) < 1060.0f;
+ }
+ 
++/* Clears the state: no crash in progress, no dust owed. Called at every restart. */
+ void effects_init(Effects *e)
+ {
+     e->was_crashed = 0;
+@@ -15,6 +23,17 @@ void effects_init(Effects *e)
+     e->blast_acc = 0.0f;
+ }
+ 
++/* One fixed step. Three effects:
++ *  1. CRASH: the moment 'crashed' turns on, a big explosion at the aircraft's position, then 40 s of
++ *     smoke (and flames for the first 15 s) rising from the wreck's position. The position is stored
++ *     because the aircraft stops being simulated once it has crashed. R (restart) clears it.
++ *  2. WHEEL DUST: while rolling fast on bare ground, the main wheels throw dust back. The rate
++ *     grows with speed (capped), and the puffs get bigger and are blown backwards by an amount
++ *     proportional to speed.
++ *  3. JET BLAST: flying low (under 20 m) with the engines above 50 % thrust, the exhaust stirs up
++ *     dust on the ground behind the aircraft; the effect fades out with height.
++ * Rates are "per second" and accumulated in a float so that the fraction left over from one step is
++ * not lost (same trick as the gun). */
+ void effects_update(Effects *e, const Aircraft *a, ParticleSystem *ps, float dt)
+ {
+     const AircraftDef *d = a->def;
+diff --git a/src/flight.c b/src/flight.c
+index 540ab75..2dddf59 100644
+--- a/src/flight.c
++++ b/src/flight.c
+@@ -1,3 +1,20 @@
++/* flight.c - the flight model: forces, attitude control, engines, ground handling and crash tests.
++ *
++ * It is an "arcade-realistic" model: the FORCES are physical (lift, drag, thrust, weight, from air
++ * density, speed, wing area and the aircraft's data in AircraftDef), integrated with the real mass
++ * (which changes as fuel burns and rounds are fired), but the ATTITUDE is controlled directly, not
++ * through moments of inertia: the stick asks for an angle of attack (limited by the g limit) and the
++ * aircraft rotates towards it at a limited rate. That is far easier to fly with a keyboard and
++ * needs no inertia tensor or control-surface data, while still stalling, bleeding speed in turns,
++ * and climbing slower in hot thin air.
++ *
++ * One call of aircraft_step() is one fixed 60 Hz step: controls -> gear/flaps/throttle/chute logic ->
++ * air data -> lift and drag coefficients -> forces -> velocity -> attitude -> position -> ground
++ * contact -> telemetry for the HUD.
++ *
++ * Conventions: world +Y up, the nose points along -Z at heading 0; body axes x right, y up, z back;
++ * the orientation is stored as the orthonormal vectors fwd / up / right (fwd = up x right), not as
++ * Euler angles, so there is no gimbal lock and loops and rolls work in any attitude. */
+ #include "flight.h"
+ #include "atmos.h"
+ #include "world.h"
+@@ -8,6 +25,8 @@
+ /* ------------------------------------------------------------------ */
+ /* helpers                                                             */
+ 
++/* Converts a point given in body axes (e.g. a wheel or a gun muzzle from the AircraftDef) into a world
++ * position. Body z points back, so the component along the nose direction is -b.z. */
+ Vec3 aircraft_point(const Aircraft *a, Vec3 b)
+ {
+     Vec3 p = a->pos;
+@@ -17,6 +36,8 @@ Vec3 aircraft_point(const Aircraft *a, Vec3 b)
+     return p;
+ }
+ 
++/* Model matrix for drawing: column-major, the columns are the body axes in world space (right, up,
++ * back = -fwd) and the position, so the model's own coordinates (nose at -Z) land in the world. */
+ void aircraft_matrix(const Aircraft *a, float m[16])
+ {
+     m[0] = a->right.x; m[1] = a->right.y; m[2] = a->right.z; m[3] = 0.0f;
+@@ -26,7 +47,10 @@ void aircraft_matrix(const Aircraft *a, float m[16])
+ }
+ 
+ /* Rotate vector a towards vector b by ang: a' = a cos + b sin, b' = b cos - a sin.
+- * pitch up = (fwd, up), roll right = (up, right), yaw right = (fwd, right). */
++ * pitch up = (fwd, up), roll right = (up, right), yaw right = (fwd, right).
++ * This turns the two vectors, both unit and perpendicular, about the third axis (the one that is
++ * not in the pair). Rotating the basis vectors directly, step after step, is what makes the attitude
++ * free of Euler angles. */
+ static void rotate_pair(Vec3 *a, Vec3 *b, float ang)
+ {
+     float c = m_cos(ang), s = m_sin(ang);
+@@ -36,6 +60,9 @@ static void rotate_pair(Vec3 *a, Vec3 *b, float ang)
+     *b = nb;
+ }
+ 
++/* Rounding errors accumulate when the basis is rotated 60 times a second, and the three vectors
++ * slowly stop being perpendicular and of length 1. This rebuilds them from fwd and up: keep fwd
++ * (normalised), recompute right = fwd x up, then up = right x fwd. */
+ static void orthonormalize(Aircraft *a)
+ {
+     a->fwd = v3_norm(a->fwd);
+@@ -43,6 +70,10 @@ static void orthonormalize(Aircraft *a)
+     a->up = v3_cross(a->right, a->fwd);
+ }
+ 
++/* Puts the aircraft at x,z of pos, parked on the ground with its wheels touching (the height is
++ * the ground height minus the lowest wheel offset), heading in radians (0 = north = -Z), engines
++ * off, gear down, flaps out (takeoff setting), full fuel and ammunition, no damage. Also the
++ * restart (R): every field is set here, so nothing of the previous flight survives. */
+ void aircraft_init(Aircraft *a, const AircraftDef *def, Vec3 pos, float heading)
+ {
+     float lowest = 0.0f;
+@@ -84,6 +115,8 @@ void aircraft_init(Aircraft *a, const AircraftDef *def, Vec3 pos, float heading)
+     a->stall_lock = 0;
+ }
+ 
++/* Ends the flight: remembers the reason (shown on the HUD), and freezes the aircraft in place.
++ * aircraft_step() does nothing once 'crashed' is set; only a restart clears it. */
+ static void crash(Aircraft *a, const char *why)
+ {
+     if (a->crashed) return;
+@@ -95,6 +128,18 @@ static void crash(Aircraft *a, const char *why)
+ /* ------------------------------------------------------------------ */
+ /* ground contact: wheels, friction, brakes, steering, crash tests     */
+ 
++/* Everything that happens when the aircraft meets the ground or an object. lift_frac = lift / weight:
++ * how much of the weight the wings carry, so (1 - lift_frac) is the share on the wheels ("weight
++ * on wheels"), which decides how much the tyres can brake, steer and hold the nose down.
++ *
++ * Wheels are not simulated as springs. Instead, in two passes, the aircraft is moved so that no wheel
++ * is below the ground: the lowest wheel pushes it up, the velocity component into the ground is
++ * removed, and the pitch and roll are nudged so the wheels all rest on the surface (nose and main
++ * wheels set the pitch, the two mains set the roll). It is stable, never bounces, and is cheap.
++ *
++ * Crash tests, in order: (1) any crash point (nose, wing tips, tail, belly...) below the ground or
++ * inside a solid object; (2) a wheel inside a solid object; (3) on the first touchdown, the landing is
++ * judged: sink rate, bank, nose-down pitch, sideways speed and ground speed must be within limits. */
+ static void resolve_ground(Aircraft *a, const Controls *c, float dt, float lift_frac)
+ {
+     const AircraftDef *d = a->def;
+@@ -103,7 +148,8 @@ static void resolve_ground(Aircraft *a, const Controls *c, float dt, float lift_
+     int i, j, iter, was = a->on_ground, touching = 0;
+     Vec3 p, n, fh, rh;
+ 
+-    /* crash points: anything other than the wheels touching the ground or an object */
++    /* crash points: anything other than the wheels touching the ground or an object
++     * (5 cm of tolerance for the terrain's roughness; with the gear up, the belly points do the work) */
+     for (j = 0; j < d->nhit; j++) {
+         p = aircraft_point(a, d->hit[j]);
+         if (world_ground_height(p.x, p.z) - p.y > 0.05f) { crash(a, "Hit the ground"); return; }
+@@ -116,8 +162,9 @@ static void resolve_ground(Aircraft *a, const Controls *c, float dt, float lift_
+ 
+     a->on_ground = 0;
+     if (!a->gear_down || d->ngear < 3)
+-        return;
++        return;                                     /* no wheels out: nothing to roll on */
+ 
++    /* two passes, because fixing the pitch moves the wheels and the roll fix then needs fresh numbers */
+     for (iter = 0; iter < 2; iter++) {
+         maxpen = -1.0e9f;
+         for (i = 0; i < 3; i++) {
+@@ -132,6 +179,8 @@ static void resolve_ground(Aircraft *a, const Controls *c, float dt, float lift_
+         n = world_ground_normal(p.x, p.z);
+ 
+         if (!was && iter == 0 && maxpen > 0.0f) {   /* first touchdown: check the landing */
++            /* limits: sink rate 5.5 m/s along the ground normal, bank 0.26 (about 15 degrees), nose
++             * pitched down more than 0.14 (about 8 degrees), sideways speed 7 m/s, ground speed 110 m/s */
+             fh = v3_norm(v3(a->fwd.x, 0.0f, a->fwd.z));
+             rh = v3_norm(v3(a->right.x, 0.0f, a->right.z));
+             vh = m_sqrt(a->vel.x * a->vel.x + a->vel.z * a->vel.z);
+@@ -144,13 +193,18 @@ static void resolve_ground(Aircraft *a, const Controls *c, float dt, float lift_
+         }
+ 
+         if (maxpen > 0.0f) {
++            /* lift out of the ground, and cancel the part of the velocity that points into it */
+             a->pos.y += maxpen;                     /* lift out of the ground */
+             vn = v3_dot(a->vel, n);
+             if (vn < 0.0f)
+                 a->vel = v3_sub(a->vel, v3_scale(n, vn));
+         }
+ 
+-        /* pitch: nose wheel vs the mains */
++        /* pitch: nose wheel vs the mains. If the nose wheel is deeper than the mains, the aircraft is
++         * simply rotated nose-up by the height difference over the wheelbase (it cannot be nose
++         * heavy into the ground). If it is higher (the nose is up, as in the takeoff roll or flare),
++         * the nose is allowed to settle down only slowly (0.45 rad/s at most, scaled by the weight on the
++         * wheels), and the elevator cancels that settling more and more as speed builds up. */
+         pen_m = 0.5f * (pen[1] + pen[2]);
+         wb = d->gear[1].z - d->gear[0].z;           /* wheelbase */
+         if (wb < 0.5f) wb = 0.5f;
+@@ -171,7 +225,8 @@ static void resolve_ground(Aircraft *a, const Controls *c, float dt, float lift_
+             rotate_pair(&a->fwd, &a->up, -ang);     /* nose settles onto the wheel */
+         }
+ 
+-        /* roll: level the wings on the mains */
++        /* roll: level the wings on the mains: rotate about the nose-tail axis by the height
++         * difference between the two main wheels over the track (limited to 0.15 rad per pass) */
+         if (pen[1] > -0.02f || pen[2] > -0.02f) {
+             track = d->gear[2].x - d->gear[1].x;
+             if (track < 0.5f) track = 0.5f;
+@@ -185,7 +240,11 @@ static void resolve_ground(Aircraft *a, const Controls *c, float dt, float lift_
+         return;
+     a->on_ground = 1;
+ 
+-    /* tyre friction, rolling resistance and brakes */
++    /* tyre friction, rolling resistance and brakes.
++     * Sideways: the tyres remove the sideways speed quickly (a rate of 8 per second), so the aircraft
++     * follows its nose on the ground. Along the track: a deceleration of (0.03 + 0.5 * brake) g
++     * times the weight on wheels, i.e. rolling resistance plus the brakes; it is capped so that it
++     * can stop the aircraft but never push it backwards. */
+     fh = v3_norm(v3(a->fwd.x, 0.0f, a->fwd.z));
+     rh = v3_norm(v3(a->right.x, 0.0f, a->right.z));
+     vlong = v3_dot(a->vel, fh);
+@@ -198,7 +257,9 @@ static void resolve_ground(Aircraft *a, const Controls *c, float dt, float lift_
+     else
+         a->vel = v3_sub(a->vel, v3_scale(fh, vlong > 0.0f ? dv : -dv));
+ 
+-    /* nosewheel steering */
++    /* nosewheel steering: only while the nose wheel is on the ground. The turn rate is 0.6 rad/s at
++     * full rudder, fades in over the first 6 m/s (no steering when standing still) and is reduced as
++     * speed grows (/ (1 + v/30)) so it stays controllable at takeoff speed. */
+     pen[0] = world_ground_height(aircraft_point(a, d->gear[0]).x,
+                                  aircraft_point(a, d->gear[0]).z)
+              - aircraft_point(a, d->gear[0]).y;
+@@ -213,14 +274,25 @@ static void resolve_ground(Aircraft *a, const Controls *c, float dt, float lift_
+ /* ------------------------------------------------------------------ */
+ /* engine: spool lag, afterburner light-up, density and ram effects     */
+ 
++/* The thrust available depends on four things, each modelled in a simple way:
++ *   throttle -> engine speed (a lag, because a jet needs seconds to spool up),
++ *   afterburner (a second lag, and only with the engines at full power),
++ *   air density and speed (thrust falls with density; the ram effect of the intake depends on Mach),
++ *   fuel (flow follows thrust; without fuel the engines die). */
+ #define IDLE_FRAC   0.05f      /* idle thrust, fraction of max dry */
+ #define IDLE_FLOW   0.10f      /* idle fuel flow, fraction of max dry flow (engines burn more at idle) */
+ 
++/* Current mass in kg: empty weight + fuel + external stores + the cannon rounds still on board, so
++ * the aircraft gets lighter (and accelerates and climbs better) as it burns fuel and fires. */
+ float aircraft_mass(const Aircraft *a)
+ {
+     return a->def->mass + a->fuel + a->payload + (float)a->rounds * a->def->round_mass;
+ }
+ 
++/* Updates the engine state (spool, afterburner, fuel) for one step and returns the thrust in newtons,
++ * along the aircraft's nose. Also sets thrust_pct (for the HUD) and fuel_flow (kg/s).
++ * Throttle scale: 0..1 = dry thrust, 1..thr_max = afterburner range (thr_max = wet / dry thrust, about
++ * 1.5 for the G.91Y). 'engine' is the spooled speed 0..1 and chases the throttle at fixed rates. */
+ static float engine_thrust(Aircraft *a, const AircraftDef *d, const AirData *air, float dt)
+ {
+     float target, rate, ab_target, ram, lapse, thr_max, t_dry, t_ab, sfc_ab_inc, flow, idle;
+@@ -233,7 +305,7 @@ static float engine_thrust(Aircraft *a, const AircraftDef *d, const AirData *air
+         a->fuel = 0.0f;
+     }
+     target = a->flameout ? 0.0f : (a->throttle < 1.0f ? a->throttle : 1.0f);
+-    rate = target > a->engine ? 0.30f : 0.60f;
++    rate = target > a->engine ? 0.30f : 0.60f;       /* per second: about 3 s from idle to full power */
+     if (a->flameout) rate = 0.25f;                   /* windmilling down */
+     if (m_fabs(target - a->engine) < rate * dt)
+         a->engine = target;
+@@ -251,7 +323,10 @@ static float engine_thrust(Aircraft *a, const AircraftDef *d, const AirData *air
+         a->ab_level = m_clampf(a->ab_level - dt / 0.3f, ab_target, 1.0f);
+ 
+     /* thrust lapse: proportional to air density (hot desert air costs thrust), plus
+-     * a ram term that first costs thrust and then gives it back near Mach 1 */
++     * a ram term that first costs thrust and then gives it back near Mach 1.
++     * Thrust ~ sigma^0.85 (a little less than proportional to density, as for real turbojets). The ram
++     * factor 1 - 0.35 M + 0.55 M^2 dips a little at low Mach and recovers as the intake compresses the
++     * air; it is limited to 0.6..1.3. */
+     ram = 1.0f - 0.35f * a->mach + 0.55f * a->mach * a->mach;
+     ram = m_clampf(ram, 0.6f, 1.3f);
+     lapse = m_pow(air->sigma, 0.85f) * ram;
+@@ -267,8 +342,10 @@ static float engine_thrust(Aircraft *a, const AircraftDef *d, const AirData *air
+         sfc_ab_inc = (d->sfc_ab * d->thrust_ab - d->sfc_dry * d->thrust) / (d->thrust_ab - d->thrust);
+     else
+         sfc_ab_inc = d->sfc_dry;
+-    flow = d->sfc_dry * t_dry + sfc_ab_inc * t_ab;
++    flow = d->sfc_dry * t_dry + sfc_ab_inc * t_ab;           /* kg/s = specific consumption (kg/N/s) x thrust (N) */
+     if (!a->flameout && a->engine > 0.0f) {
++        /* idling engines burn more fuel per unit of thrust: never below this floor (which also
++         * falls with the air density) */
+         float idle_flow = IDLE_FLOW * d->sfc_dry * d->thrust * air->sigma;
+         if (flow < idle_flow) flow = idle_flow;
+     } else if (a->flameout) {
+@@ -283,6 +360,9 @@ static float engine_thrust(Aircraft *a, const AircraftDef *d, const AirData *air
+ /* ------------------------------------------------------------------ */
+ /* main step                                                           */
+ 
++/* One fixed simulation step of the aircraft (dt in seconds; the game uses 1/60). 'c' holds the
++ * pilot's commands for this step; the "edge" fields (gear_toggle...) are one-shot events that the
++ * caller clears after the step. Does nothing once the aircraft has crashed. */
+ void aircraft_step(Aircraft *a, const Controls *c, float dt)
+ {
+     const AircraftDef *d = a->def;
+@@ -298,6 +378,8 @@ void aircraft_step(Aircraft *a, const Controls *c, float dt)
+     if (a->crashed)
+         return;
+ 
++    /* landing gear: the lever works only when moving it makes sense: it cannot be raised close to the
++     * ground (agl <= 4 m, so not while still on the runway) */
+     if (c->gear_toggle) {
+         if (a->gear_down) { if (a->agl > 4.0f) a->gear_down = 0; }
+         else a->gear_down = 1;
+@@ -318,6 +400,7 @@ void aircraft_step(Aircraft *a, const Controls *c, float dt)
+         a->flap_msg = 2;
+     }
+     {
++        /* flap position moves at 0.25 per second out (about 4 s) and 0.5 per second in (about 2 s) */
+         float fstep = dt * (a->flap_down ? 0.25f : 0.5f);
+         if (a->flap_down) a->flap_pos = m_clampf(a->flap_pos + fstep, 0.0f, 1.0f);
+         else              a->flap_pos = m_clampf(a->flap_pos - fstep, 0.0f, 1.0f);
+@@ -359,7 +442,9 @@ void aircraft_step(Aircraft *a, const Controls *c, float dt)
+     if (a->chute) a->chute_open = m_clampf(a->chute_open + dt / 1.2f, 0.0f, 1.0f);
+     else          a->chute_open = 0.0f;
+ 
+-    /* air data */
++    /* air data. Speed is relative to the ground, which is the same as relative to the air while there
++     * is no wind; when wind arrives, the airspeed (velocity minus wind) must be used here. qdyn is
++     * the dynamic pressure q = 1/2 rho v^2: the basis of every aerodynamic force. */
+     speed = v3_len(a->vel);
+     atmos_get(a->pos.y, &air);
+     rho = air.rho;
+@@ -370,6 +455,10 @@ void aircraft_step(Aircraft *a, const Controls *c, float dt)
+     vF = v3_dot(a->vel, a->fwd);
+     vU = v3_dot(a->vel, a->up);
+     vR = v3_dot(a->vel, a->right);
++    /* angle of attack alpha: the angle between the nose and the flight path, in the vertical plane
++     * (positive when the flight path is below the nose, i.e. the wing is "pulling up"); sideslip beta:
++     * the same in the horizontal plane (positive when the flight path is to the right of the nose).
++     * They are undefined at (almost) no speed or when moving backwards, where they are set to 0. */
+     alpha = 0.0f;
+     beta = 0.0f;
+     if (speed > 2.0f && vF > 1.0f) {
+@@ -379,7 +468,10 @@ void aircraft_step(Aircraft *a, const Controls *c, float dt)
+     as = d->alpha_stall;
+     aabs = m_fabs(alpha);
+ 
+-    /* lift coefficient: linear, stall roll-off, then flat-plate behaviour */
++    /* lift coefficient CL: linear in alpha up to the stall angle (slope cl_alpha per radian); it then
++     * rolls off to half over the next 0.25 rad, and well beyond the stall the wing behaves like a flat
++     * plate in the wind (CL = 0.9 sin 2 alpha). w blends from the first to the second behaviour. The
++     * flap adds a constant CL, which disappears when the wing is deeply stalled. */
+     cl_att = d->cl_alpha * m_clampf(alpha, -as, as);
+     cl_att *= 1.0f - 0.5f * m_smooth(as, as + 0.25f, aabs);
+     cl_plate = 0.9f * m_sin(2.0f * alpha);
+@@ -387,7 +479,10 @@ void aircraft_step(Aircraft *a, const Controls *c, float dt)
+     cl = m_lerpf(cl_att, cl_plate, w);
+     cl += d->flap_cl * a->flap_pos * (1.0f - w);
+ 
+-    /* drag, with a transonic rise */
++    /* drag coefficient CD = zero-lift drag (with a transonic rise) + induced drag k CL^2 + a
++     * cross-flow term 0.8 sin^2 for the angle of attack and for the sideslip (a flat plate at an
++     * angle is a big air brake) + gear and flaps. Wave drag: from Mach 0.8 the zero-lift drag is
++     * multiplied by 1 + s^2 with s = (M - 0.8) / 0.15, limited to s = 3 (a factor of 10). */
+     cd0 = d->cd0;
+     if (a->mach > 0.8f) {                     /* wave drag from Mach 0.8 */
+         sb = (a->mach - 0.8f) / 0.15f;
+@@ -402,7 +497,12 @@ void aircraft_step(Aircraft *a, const Controls *c, float dt)
+         cd += d->gear_cd;
+     cd += d->flap_cd * a->flap_pos;
+ 
+-    /* forces */
++    /* forces: all in world axes, summed, then force / mass gives the acceleration.
++     *  lift: perpendicular to the flight path, in the plane of the wings' normal (the aircraft's up
++     *   vector with its component along the flight path taken out), magnitude q S CL;
++     *  drag: against the flight path, q (S CD + chute Cd*A x how far the chute is open);
++     *  side force: a restoring force against sideslip, along the wings;
++     *  thrust: along the nose; weight: down. */
+     thrust = engine_thrust(a, d, &air, dt);
+     ldir = v3_sub(a->up, v3_scale(vhat, v3_dot(a->up, vhat)));
+     if (v3_len(ldir) > 0.05f) ldir = v3_norm(ldir); else ldir = a->up;
+@@ -416,15 +516,23 @@ void aircraft_step(Aircraft *a, const Controls *c, float dt)
+ 
+     wgt = mass * GRAVITY;
+     lift_mag = v3_len(lift);
+-    a->g_load = v3_dot(lift, a->up) / wgt;
++    a->g_load = v3_dot(lift, a->up) / wgt;                    /* load factor for the HUD (1 = level flight) */
++    /* velocity first; the position is moved below with the new velocity (semi-implicit Euler) */
+     a->vel = v3_add(a->vel, v3_scale(force, dt / mass));
+ 
+-    /* attitude: the stick commands angle of attack (g-limited), 1 g is trimmed */
++    /* attitude: the stick commands angle of attack (g-limited), 1 g is trimmed.
++     * The control surfaces need airflow, so each control's effect (eff for the rudder, eff_p pitch,
++     * eff_r roll) fades in with speed; roll also weakens near the stall. */
+     eff = m_smooth(25.0f, 100.0f, speed);
+     eff_p = m_smooth(15.0f, 70.0f, speed);
+     eff_r = m_smooth(20.0f, 80.0f, speed) * (1.0f - 0.6f * m_smooth(as, as + 0.15f, aabs));
+ 
+-    /* trim: lift = weight * cos(flight path angle), so a hands-off climb stays a climb */
++    /* trim: lift = weight * cos(flight path angle), so a hands-off climb stays a climb.
++     * cl_req is the CL that carries the weight at this speed (less the flap's share), ag the angle of
++     * attack that gives it (the unclamped "1 g" alpha, a1g its limited version). The stick range is then
++     * [alo, ahi]: neutral stick = a1g (the aircraft holds its flight path); full back = ahi, the
++     * smaller of "just short of the stall" and "the g limit" (g_max times the 1 g angle, with a
++     * little allowance for the lag); full forward = alo, a negative-g limit. acmd interpolates. */
+     cosg = m_sqrt(m_clampf(1.0f - vhat.y * vhat.y, 0.0f, 1.0f));
+     cl_req = qdyn > 1.0f ? wgt * cosg / (qdyn * d->wing_area) : 10.0f;
+     cl_req -= d->flap_cl * a->flap_pos;
+@@ -454,9 +562,15 @@ void aircraft_step(Aircraft *a, const Controls *c, float dt)
+     if (a->stall_lock && acmd > 0.0f)
+         acmd = 0.0f;                                 /* stalled: nose falls through */
+ 
++    /* Pitch rate limit: the turn rate that a load of g_max produces at this speed is g_max*g/V (a turn
++     * of load factor n has rate n g / V), times 1.3 as headroom, but never more than the aircraft's
++     * own pitch rate; below 60 m/s the speed is taken as 60 so the limit does not run away. */
+     qlim = d->g_max * GRAVITY * 1.3f / (speed > 60.0f ? speed : 60.0f);
+     if (qlim > d->pitch_rate) qlim = d->pitch_rate;
+     if (a->on_ground && qlim > 0.15f) qlim = 0.15f;          /* rotation on the runway: about 8 deg/s */
++    /* pitch rate: a proportional controller (7 per second) driving alpha towards the commanded
++     * value, limited to +-qlim; roll rate and yaw rate are direct from the stick. In yaw, the
++     * 3 * beta term is the weathervane: it turns the nose back into the flight path. */
+     qrate = m_clampf(7.0f * (acmd - alpha), -qlim, qlim) * eff_p;
+     if (alpha > as)
+         qrate -= 0.8f * m_smooth(as, as + 0.15f, alpha);   /* nose drops in a stall */
+@@ -464,6 +578,7 @@ void aircraft_step(Aircraft *a, const Controls *c, float dt)
+     rrate = (c->yaw * d->yaw_rate + 3.0f * beta) * eff;
+ 
+     a->stalled = a->stall_lock;
++    /* turn the basis by the three rates: the angles are small, so the order does not matter */
+     rotate_pair(&a->fwd, &a->up, qrate * dt);
+     rotate_pair(&a->up, &a->right, prate * dt);
+     rotate_pair(&a->fwd, &a->right, rrate * dt);
+@@ -473,7 +588,8 @@ void aircraft_step(Aircraft *a, const Controls *c, float dt)
+ 
+     resolve_ground(a, c, dt, lift_mag / wgt);
+ 
+-    /* telemetry */
++    /* telemetry for the HUD. Altitude above ground is measured from the wheels (the origin is
++     * 1.55 m above them) and never negative. */
+     a->speed = v3_len(a->vel);
+     a->alpha = alpha;
+     a->beta = beta;
+diff --git a/src/flight.h b/src/flight.h
+index ca74258..a10b064 100644
+--- a/src/flight.h
++++ b/src/flight.h
+@@ -103,7 +103,7 @@ typedef struct Aircraft {
+     int   stall_lock;              /* wing stalled, stick ignored until it recovers */
+ } Aircraft;
+ 
+-float aircraft_mass(const Aircraft *a);        /* empty mass + fuel */
++float aircraft_mass(const Aircraft *a);        /* total mass: empty + fuel + external stores + cannon rounds */
+ void aircraft_init(Aircraft *a, const AircraftDef *def, Vec3 pos, float heading);
+ void aircraft_step(Aircraft *a, const Controls *c, float dt);
+ /* Column-major 4x4 model matrix (right, up, -fwd, pos) for glMultMatrixf. */
+diff --git a/src/font.c b/src/font.c
+index 4c3171c..2c5385a 100644
+--- a/src/font.c
++++ b/src/font.c
+@@ -1,3 +1,10 @@
++/* font.c - on-screen text for the HUD, with no font files and no libraries.
++ *
++ * The font is a classic 5x7 pixel font stored as numbers (below). At start-up it is drawn into a small
++ * 64 x 64 texture (an 8 x 8 grid of 8 x 8 texel cells, white with an alpha channel that is 255 where
++ * the glyph has a pixel). Text is then drawn as textured quads, one per character, with NEAREST
++ * filtering so the pixels stay sharp. This also served as the first test of texturing and alpha
++ * blending on the target OpenGL (AROS). */
+ #include <string.h>
+ #include "glh.h"
+ #include "font.h"
+@@ -6,7 +13,9 @@
+ #define FONT_COUNT 59          /* ' ' .. 'Z' */
+ #define TEX_SIZE   64          /* 8x8 cells of 8x8 texels */
+ 
+-/* 5 columns per glyph, bit 0 = top row. */
++/* The glyphs for ASCII 32 (space) to 90 ('Z'): digits, capital letters and punctuation. 5 columns per
++ * glyph, one byte per column, bit 0 = top row (so 0x7F is a full-height vertical bar). There are no
++ * lower-case letters: text_pass() maps them to capitals. */
+ static const unsigned char font5x7[FONT_COUNT][5] = {
+     {0x00,0x00,0x00,0x00,0x00}, {0x00,0x00,0x5F,0x00,0x00}, {0x00,0x07,0x00,0x07,0x00},
+     {0x14,0x7F,0x14,0x7F,0x14}, {0x24,0x2A,0x7F,0x2A,0x12}, {0x23,0x13,0x08,0x64,0x62},
+@@ -30,8 +39,10 @@ static const unsigned char font5x7[FONT_COUNT][5] = {
+     {0x07,0x08,0x70,0x08,0x07}, {0x61,0x51,0x49,0x45,0x43}
+ };
+ 
+-static GLuint g_tex = 0;
++static GLuint g_tex = 0;           /* the font texture (0 = not created) */
+ 
++/* Builds the texture from the glyph table and uploads it. Needs a current GL context. Glyph number g
++ * sits in cell (g % 8, g / 8); each glyph uses the left 5 x 7 texels of its 8 x 8 cell. */
+ void font_init(void)
+ {
+     unsigned char tex[TEX_SIZE * TEX_SIZE * 4];
+@@ -64,6 +75,7 @@ void font_init(void)
+                  GL_RGBA, GL_UNSIGNED_BYTE, tex);
+ }
+ 
++/* Deletes the texture. */
+ void font_shutdown(void)
+ {
+     if (g_tex)
+@@ -71,6 +83,10 @@ void font_shutdown(void)
+     g_tex = 0;
+ }
+ 
++/* Switches to a 2D overlay: orthographic projection in pixels with the origin at the TOP-left corner
++ * (y grows downwards, like a text screen), and the state text needs: no depth test, lighting, fog or
++ * culling, alpha blending, the font texture. The 3D projection and modelview matrices are saved and
++ * font_end() puts them back. */
+ void font_begin(int w, int h)
+ {
+     glMatrixMode(GL_PROJECTION);
+@@ -92,6 +108,8 @@ void font_begin(int w, int h)
+     glBindTexture(GL_TEXTURE_2D, g_tex);
+ }
+ 
++/* Ends the overlay: restores the matrices and switches texturing and blending off (the caller sets
++ * the other states it needs for the 3D scene). */
+ void font_end(void)
+ {
+     glDisable(GL_TEXTURE_2D);
+@@ -102,6 +120,9 @@ void font_end(void)
+     glPopMatrix();
+ }
+ 
++/* Draws a string once in the current colour. Each character cell is 6 x 8 units (5 px glyph + 1 px gap,
++ * 7 px glyph rows + 1 px gap) times 'scale'; the quad takes 6 x 8 texels of the glyph's cell. Lower case
++ * is shown as capitals, '_' as '-', and anything outside the table as '?'. */
+ static void text_pass(float x, float y, float scale, const char *s)
+ {
+     float cx = x;
+@@ -128,6 +149,9 @@ static void text_pass(float x, float y, float scale, const char *s)
+     glEnd();
+ }
+ 
++/* Draws text at pixel position x, y (top-left of the first character) in colour r, g, b (0..1).
++ * A dark copy offset by one 'scale' unit down and right is drawn first as a drop shadow, so the text
++ * stays readable on both the bright sky and the sand-coloured ground. */
+ void font_text(float x, float y, float scale,
+                float r, float g, float b, const char *s)
+ {
+diff --git a/src/main.c b/src/main.c
+index 3a60dd6..dec9618 100644
+--- a/src/main.c
++++ b/src/main.c
+@@ -1,6 +1,18 @@
+ /* jetsim - step 2: Fiat G.91Y flight model over a desert terrain (ANSI C,
+  * SDL2 + OpenGL 2.1 fixed function). Flat shading, sun/moon/sky lighting, fog,
+- * runway take-off and landing, terrain collision. F1 shows the GL report. */
++ * runway take-off and landing, terrain collision. F1 shows the GL report.
++ *
++ * This file is the application layer: it owns the window loop, the sky, the HUD and the wiring of
++ * the game modules. The sections, in order:
++ *   capability report   what the OpenGL driver offers (F1), to decide later features
++ *   sky / time of day   the sun, moon and sky colours for an hour of the day (pure maths, no GL)
++ *   rendering           sky dome, sun/moon discs, stars, lights, afterburner flames
++ *   scene               the Scene struct, restart, joystick mapping, input helpers
++ *   HUD and render()    one frame, from the sky to the text on top
++ *   model loading, command line
++ *   main()              start-up, then the loop: input -> fixed 60 Hz simulation -> draw -> frame cap
++ * Everything platform specific (window, events, timing) is behind plat.h; the flight model, world,
++ * objects, particles and terrain are separate modules that know nothing about OpenGL state kept here. */
+ #include <stdio.h>
+ #include <string.h>
+ #include <stdlib.h>
+@@ -21,9 +33,9 @@
+ #include "flight.h"
+ #include "camera.h"
+ 
+-#define SIM_DT_MS  (1000.0 / 60.0)
+-#define MAX_LINES  16
+-#define LINE_LEN   96
++#define SIM_DT_MS  (1000.0 / 60.0)  /* the simulation always advances in steps of 1/60 s, whatever the frame rate */
++#define MAX_LINES  16               /* capability report: at most this many lines ... */
++#define LINE_LEN   96               /* ... of this many characters (the HUD font is 6 px per character) */
+ #define FOG_START_FRAC 0.12f      /* fog starts at this fraction of the terrain view distance */
+ 
+ #ifdef _DEBUG
+@@ -32,6 +44,9 @@
+ #define TITLE "JetSim"
+ #endif
+ 
++/* Everything the renderer needs to know about the sky at one moment. sky_update() fills it from the
++ * hour of the day; render() only reads it. Lights are directional (w = 0 in the position, so the
++ * 4-vector is a direction towards the light, not a place). */
+ typedef struct Sky {
+     float sun_dir[4];     /* light direction (towards the sun), w = 0 */
+     float sun_col[4];
+@@ -52,21 +67,26 @@ typedef struct Sky {
+     float star_angle;     /* rotation of the star sphere about the celestial pole, radians */
+ } Sky;
+ 
++/* The OpenGL capability report: text lines built once at start-up and shown on F1. */
+ typedef struct Report {
+     char line[MAX_LINES][LINE_LEN];
+     int nlines;
+ } Report;
+ 
++/* Application state that is not part of the simulated world: display switches and the clock. */
+ typedef struct App {
+-    float hour;
+-    float time;
+-    int paused, tod_auto, fog_on, light_on, wire, show_report, vsync;
+-    double fps, frame_ms;
++    float hour;                    /* time of day, 0..24 (drives the sky; decoupled from the simulation) */
++    float time;                    /* simulated seconds since start (stops while paused) */
++    int paused, tod_auto, fog_on, light_on, wire, show_report, vsync;   /* the F-key toggles */
++    double fps, frame_ms;          /* averaged over half a second, for the HUD */
+ } App;
+ 
+ /* ------------------------------------------------------------------ */
+ /* capability report                                                   */
+ 
++/* Is 'name' one of the words of the space separated extension list? A plain strstr() would also
++ * match inside a longer name (GL_ARB_shadow inside GL_ARB_shadow_ambient), so the match must start
++ * at the beginning or after a space, and end at a space or at the end of the string. */
+ static int ext_has(const char *exts, const char *name)
+ {
+     const char *p = exts;
+@@ -81,6 +101,8 @@ static int ext_has(const char *exts, const char *name)
+     return 0;
+ }
+ 
++/* The next free line of the report. When the report is full, a scratch buffer is returned instead,
++ * so callers can keep writing without checking and nothing overflows (the extra lines are lost). */
+ static char *next_line(Report *r)
+ {
+     static char scratch[LINE_LEN];
+@@ -91,6 +113,12 @@ static char *next_line(Report *r)
+ 
+ static const char *yesno(int v) { return v ? "YES" : "NO"; }
+ 
++/* Asks the driver what it can do and writes the answers into the report (and to the log).
++ * The point is to know, on each machine (a PC, AROS with a software renderer...), which techniques
++ * are available for later steps: shadow mapping needs depth textures and shadow comparison, and if
++ * they are missing the report says to use projected shadows instead. A feature counts as present if
++ * the OpenGL version is high enough to include it in the core (1.3 multitexture, 1.4 depth texture and
++ * shadow compare, 2.0 non-power-of-two textures, 3.0 framebuffer objects) or if the extension is listed. */
+ static void query_caps(Report *r, int vsync)
+ {
+     const char *vendor, *renderer, *version, *exts;
+@@ -106,7 +134,7 @@ static void query_caps(Report *r, int vsync)
+     if (!vendor) vendor = "?";
+     if (!renderer) renderer = "?";
+     if (!version) version = "?";
+-    sscanf(version, "%d.%d", &maj, &min);
++    sscanf(version, "%d.%d", &maj, &min);         /* "2.1 Mesa 23.0" -> 2, 1 */
+     glGetIntegerv(GL_MAX_TEXTURE_SIZE, &maxtex);
+     plat_gl_bits(&depth, &stencil, &dbuf);
+ 
+@@ -146,25 +174,40 @@ static void query_caps(Report *r, int vsync)
+  * +16 deg (late April / mid August), solar noon at 12:15 local time. That gives sunrise
+  * about 06:00 and sunset about 18:30, a short tropical dusk (civil twilight ends ~18:55,
+  * astronomical ~19:35) and a sun that passes almost overhead at noon. */
+-#define SITE_LAT_DEG   13.0f
+-#define SITE_DEC_DEG   16.0f
+-#define SOLAR_NOON     12.25f
++#define SITE_LAT_DEG   13.0f      /* latitude of the imaginary site, degrees north */
++#define SITE_DEC_DEG   16.0f      /* declination of the sun on the chosen day (the season) */
++#define SOLAR_NOON     12.25f     /* local clock time when the sun crosses the meridian */
+ #define DEG2RAD        0.01745329f
+ 
++/* Computes the whole look of the sky for a time of day. No OpenGL here, only numbers.
++ *
++ * Sun position: the standard astronomical formulas. The hour angle h is how far the sun has moved
++ * from the meridian (15 degrees per hour); with the site's latitude and the sun's declination:
++ *     sin(elevation) = sin(lat) sin(dec) + cos(lat) cos(dec) cos(h)
++ * and the east and north components of the direction follow from the same triangle. The direction
++ * is then mapped to the game's axes (+X east, -Z north, +Y up).
++ *
++ * Colours: every quantity is a blend between a "night" and a "day" value (n_xxx / d_xxx below), driven
++ * by smooth 0..1 curves of the sun's elevation e in degrees. m_smooth(a, b, e) rises from 0 at a to 1
++ * at b (and falls if a > b). Different curves are used on purpose: direct sunlight switches on in a few
++ * degrees around the horizon, while the general sky brightness changes slowly from -13 to +8 degrees,
++ * which gives a long glow after sunset. 'warm' reddens the sun near the horizon, 'twil' adds an orange
++ * tint to the horizon colour around sunset and sunrise (strongest at -2 degrees). */
+ static void sky_update(Sky *s, float hour)
+ {
+-    static const float c_white[3]   = { 1.00f, 0.97f, 0.90f };
+-    static const float c_orange[3]  = { 1.00f, 0.52f, 0.22f };
+-    static const float c_moon[3]    = { 0.15f, 0.19f, 0.30f };
+-    static const float n_amb[3]     = { 0.07f, 0.08f, 0.16f };
++    /* colour table: n_ = night, d_ = day, c_ = fixed colours, RGB 0..1 */
++    static const float c_white[3]   = { 1.00f, 0.97f, 0.90f };      /* sunlight high in the sky */
++    static const float c_orange[3]  = { 1.00f, 0.52f, 0.22f };     /* sunlight at the horizon */
++    static const float c_moon[3]    = { 0.15f, 0.19f, 0.30f };      /* faint blue moonlight */
++    static const float n_amb[3]     = { 0.07f, 0.08f, 0.16f };      /* ambient light: what shadowed faces get */
+     static const float d_amb[3]     = { 0.32f, 0.34f, 0.40f };
+-    static const float n_fill[3]    = { 0.025f, 0.035f, 0.07f };
++    static const float n_fill[3]    = { 0.025f, 0.035f, 0.07f };    /* fill light from straight above (the sky) */
+     static const float d_fill[3]    = { 0.16f, 0.20f, 0.28f };
+-    static const float n_hor[3]     = { 0.05f, 0.06f, 0.12f };
++    static const float n_hor[3]     = { 0.05f, 0.06f, 0.12f };      /* sky colour at the horizon (also the fog colour) */
+     static const float d_hor[3]     = { 0.82f, 0.78f, 0.68f };
+-    static const float n_zen[3]     = { 0.015f, 0.03f, 0.09f };
++    static const float n_zen[3]     = { 0.015f, 0.03f, 0.09f };     /* sky colour straight up */
+     static const float d_zen[3]     = { 0.28f, 0.50f, 0.84f };
+-    static const float tw_tint[3]   = { 0.45f, 0.20f, 0.05f };
++    static const float tw_tint[3]   = { 0.45f, 0.20f, 0.05f };     /* orange added to the horizon at dusk and dawn */
+     float h, lat, dec, sin_e, east, north, e, sun_k, sky_k, warm, twil, v, moon;
+     Vec3 d;
+     int i;
+@@ -178,15 +221,16 @@ static void sky_update(Sky *s, float hour)
+     d = v3_norm(v3(east, sin_e, -north));                /* +X east, -Z north */
+     e = m_asin(m_clampf(sin_e, -1.0f, 1.0f)) / DEG2RAD;  /* sun elevation, degrees */
+ 
+-    sun_k = m_smooth(-1.0f, 5.0f, e);                    /* direct sunlight */
++    sun_k = m_smooth(-1.0f, 5.0f, e);                    /* direct sunlight: full from +5 degrees, none under -1 */
+     sky_k = m_smooth(-13.0f, 8.0f, e);                   /* sky brightness: long twilight glow */
+-    warm = 1.0f - m_clampf(e / 20.0f, 0.0f, 1.0f);
+-    twil = m_clampf(1.0f - m_fabs(e + 2.0f) / 12.0f, 0.0f, 1.0f);
++    warm = 1.0f - m_clampf(e / 20.0f, 0.0f, 1.0f);       /* 1 at the horizon, 0 from 20 degrees up */
++    twil = m_clampf(1.0f - m_fabs(e + 2.0f) / 12.0f, 0.0f, 1.0f);   /* a tent: peak at -2 degrees, zero beyond +-12 */
+ 
++    /* lights: the sun from its real direction, the "fill" light always from straight above (sky light) */
+     s->sun_dir[0] = d.x; s->sun_dir[1] = d.y; s->sun_dir[2] = d.z; s->sun_dir[3] = 0.0f;
+     s->fill_dir[0] = 0.0f; s->fill_dir[1] = 1.0f; s->fill_dir[2] = 0.0f; s->fill_dir[3] = 0.0f;
+     for (i = 0; i < 3; i++) {
+-        s->sun_col[i]  = m_lerpf(c_white[i], c_orange[i], warm) * sun_k;
++        s->sun_col[i]  = m_lerpf(c_white[i], c_orange[i], warm) * sun_k;      /* white to orange, off at night */
+         s->ambient[i]  = m_lerpf(n_amb[i], d_amb[i], sky_k);
+         s->fill_col[i] = m_lerpf(n_fill[i], d_fill[i], sky_k);
+         v = m_lerpf(n_hor[i], d_hor[i], sky_k) + tw_tint[i] * twil * 0.5f;
+@@ -202,6 +246,7 @@ static void sky_update(Sky *s, float hour)
+         s->moon_col[i] = c_moon[i] * moon;
+     s->moon_col[3] = 1.0f;
+ 
++    /* values for the discs and stars that are drawn in the sky */
+     s->sun_vec[0] = d.x; s->sun_vec[1] = d.y; s->sun_vec[2] = d.z;
+     s->sun_warm = warm;
+     s->sun_vis = m_smooth(-12.0f, -3.0f, e);             /* the disc is clipped at the horizon; this only fades the glow */
+@@ -215,17 +260,25 @@ static void sky_update(Sky *s, float hour)
+ /* ------------------------------------------------------------------ */
+ /* rendering                                                           */
+ 
+-#define DISC_SEG  32
+-#define SKY_DIST  3000.0f
+-#define DOME_SEG  24
++#define DISC_SEG  32            /* segments of a sun / moon disc */
++#define SKY_DIST  3000.0f       /* radius of the sky sphere, m. The sky is drawn with only the camera ROTATION,
++                                 * so it never moves with the camera position: its distance only has to be
++                                 * larger than the near plane and smaller than the far plane (view range + 2 km) */
++#define DOME_SEG  24            /* segments around the horizon of the dome */
+ 
+ /* Sky dome: bands by elevation angle, drawn in 3D with only the camera
+- * rotation loaded, so the horizon follows both pitch and roll. */
++ * rotation loaded, so the horizon follows both pitch and roll.
++ *
++ * The dome is a half sphere made of 7 rings (bands) of 24 quads. Each ring edge has a colour that is
++ * a blend of horizon and zenith colour; the GPU interpolates between the edges (smooth shading), which
++ * gives a gradient with no texture. The blend weights tt[] are NOT proportional to the angle: the
++ * colour changes quickly in the first degrees above the horizon, so the horizon stays a crisp line.
++ * Depth test, lighting, fog and culling are off: the sky is simply painted first, behind everything. */
+ static void draw_sky_dome(const Sky *s, const float rot[16])
+ {
+     /* the colour changes fast just above the horizon, so the horizon line stays crisp */
+-    static const float elev_deg[8] = { 0.0f, 1.5f, 4.0f, 8.0f, 16.0f, 32.0f, 56.0f, 90.0f };
+-    static const float tt[8]       = { 0.0f, 0.12f, 0.24f, 0.40f, 0.58f, 0.78f, 0.93f, 1.0f };
++    static const float elev_deg[8] = { 0.0f, 1.5f, 4.0f, 8.0f, 16.0f, 32.0f, 56.0f, 90.0f };   /* ring elevations */
++    static const float tt[8]       = { 0.0f, 0.12f, 0.24f, 0.40f, 0.58f, 0.78f, 0.93f, 1.0f };   /* colour blend per ring */
+     float e0, e1, r0, r1, ya, yb, t0, t1, a0, a1, c0[3], c1[3];
+     int i, j, k;
+ 
+@@ -248,7 +301,7 @@ static void draw_sky_dome(const Sky *s, const float rot[16])
+             c0[k] = m_lerpf(s->horizon[k], s->zenith[k], t0);
+             c1[k] = m_lerpf(s->horizon[k], s->zenith[k], t1);
+         }
+-        r0 = SKY_DIST * m_cos(e0);  ya = SKY_DIST * m_sin(e0);
++        r0 = SKY_DIST * m_cos(e0);  ya = SKY_DIST * m_sin(e0);       /* ring radius and height on the sphere */
+         r1 = SKY_DIST * m_cos(e1);  yb = SKY_DIST * m_sin(e1);
+         for (i = 0; i < DOME_SEG; i++) {
+             a0 = (float)i * 2.0f * PI_F / (float)DOME_SEG;
+@@ -265,7 +318,13 @@ static void draw_sky_dome(const Sky *s, const float rot[16])
+ }
+ 
+ /* One triangle of a sky disc, clipped against the horizon plane (y >= 0) so a disc
+- * sinks behind the horizon instead of showing below it. v = x,y,z,alpha per vertex. */
++ * sinks behind the horizon instead of showing below it. v = x,y,z,alpha per vertex.
++ *
++ * This is one step of the Sutherland-Hodgman polygon clipping algorithm: walk the three edges; keep
++ * the vertices above the plane, and where an edge crosses the plane add the crossing point (found by
++ * linear interpolation of all four values, so the alpha is interpolated too). A triangle cut by a
++ * plane gives 0, 3 or 4 vertices, hence the small fan. The depth buffer cannot do this job because
++ * the sky is drawn with depth testing off. */
+ static void emit_clipped(float v[3][4], const float col[3])
+ {
+     float o[4][4], s;
+@@ -273,7 +332,7 @@ static void emit_clipped(float v[3][4], const float col[3])
+     const float *p, *q;
+ 
+     for (i = 0; i < 3; i++) {
+-        p = v[i];
++        p = v[i];                            /* edge p -> q */
+         q = v[(i + 1) % 3];
+         pin = p[1] >= 0.0f;
+         qin = q[1] >= 0.0f;
+@@ -300,7 +359,13 @@ static void emit_clipped(float v[3][4], const float col[3])
+ 
+ /* Stylised sky disc: soft halo plus a flat solid core, as a camera-facing billboard far
+  * away, clipped at the horizon. Call with only the camera rotation loaded in the
+- * modelview matrix and depth testing off. */
++ * modelview matrix and depth testing off.
++ *
++ * dir = unit direction of the centre, radius = fraction of SKY_DIST, alpha = opacity of the core,
++ * halo = opacity of the glow. The disc lies in the plane perpendicular to dir, spanned by r and u
++ * (built from a cross product with world up; if dir points straight up that product vanishes, so an
++ * arbitrary axis is used). The halo is a wider fan (4.5 x the radius) that is translucent in the
++ * middle and fully transparent at the rim; the core is drawn on top of it. */
+ static void draw_sky_disc(const float dir[3], float radius, const float col[3],
+                           float alpha, float halo)
+ {
+@@ -319,7 +384,7 @@ static void draw_sky_disc(const float dir[3], float radius, const float col[3],
+     radius *= SKY_DIST;
+ 
+     /* halo (centre translucent, edge transparent), then the flat core */
+-    for (k_pass = 0; k_pass < 2; k_pass++) {
++    for (k_pass = 0; k_pass < 2; k_pass++) {            /* pass 0 = halo, pass 1 = core */
+         rad = k_pass == 0 ? radius * 4.5f : radius;
+         for (i = 0; i < DISC_SEG; i++) {
+             ang = (float)i * 2.0f * PI_F / (float)DISC_SEG;
+@@ -348,14 +413,20 @@ typedef struct Star {
+ static Star g_star[NSTARS];
+ static int g_stars_ready = 0;
+ 
++/* A private random generator with a fixed seed: the star pattern is the same on every run (and is
++ * not affected by anything else that uses random numbers). Same recurrence as the particle system's. */
+ static unsigned long g_rng = 12345UL;
+ 
+-static float frand(void)
++/* next number 0..1 (uses 24 bits of the generator state) */
++static float frand(void)               /* 0..1 */
+ {
+     g_rng = (g_rng * 1664525UL + 1013904223UL) & 0xFFFFFFFFUL;
+     return (float)(g_rng >> 8) / 16777216.0f;
+ }
+ 
++/* Makes the star field once. A point is uniformly distributed on a sphere if its height z is uniform
++ * in -1..1 and its angle around the axis is uniform in 0..2 pi (Archimedes: equal heights cut equal
++ * areas), which avoids the crowding at the poles you would get from random latitudes. */
+ static void stars_init(void)
+ {
+     int i;
+@@ -370,7 +441,7 @@ static void stars_init(void)
+         g_star[i].z = r * m_sin(ph);
+         f = frand();
+         g_star[i].b = 0.25f + 0.75f * f * f * f;          /* many dim stars, a few bright ones */
+-        t = frand();
++        t = frand();                                      /* colour: 60 % white, 25 % bluish, 15 % orange */
+         if (t < 0.6f)       { g_star[i].c[0] = 1.00f; g_star[i].c[1] = 1.00f; g_star[i].c[2] = 1.00f; }
+         else if (t < 0.85f) { g_star[i].c[0] = 0.78f; g_star[i].c[1] = 0.86f; g_star[i].c[2] = 1.00f; }
+         else                { g_star[i].c[0] = 1.00f; g_star[i].c[1] = 0.88f; g_star[i].c[2] = 0.68f; }
+@@ -378,7 +449,15 @@ static void stars_init(void)
+     g_stars_ready = 1;
+ }
+ 
+-/* Call with only the camera rotation loaded and depth testing off (like the dome). */
++/* Draws the stars as points, turning with the time of day. Call with only the camera rotation loaded
++ * and depth testing off (like the dome).
++ *
++ * The whole sphere rotates about the celestial pole, which is the north direction tilted up by the
++ * latitude of the site; the angle is 15 degrees per hour (star_angle). The rotation of a vector v about
++ * a unit axis k by an angle is done with Rodrigues' formula:  v cos + (k x v) sin + k (k.v)(1 - cos).
++ * Stars below the horizon are skipped and the ones near it are dimmed (haze). Two passes draw the dim
++ * stars 1 pixel and the bright ones (brightness above 0.72) 2 pixels big: the point size cannot be
++ * changed between glBegin and glEnd, so the stars are sorted by size by looping twice. */
+ static void draw_stars(const Sky *s)
+ {
+     float lat, kx, ky, kz, ca, sa, kd, vx, vy, vz, rx, ry, rz, a, hz;
+@@ -421,11 +500,16 @@ static void draw_stars(const Sky *s)
+     glPointSize(1.0f);
+ }
+ 
++/* Size factor of the sun / moon disc: full size at the horizon, shrinking to 55 % higher up (elev_y is
++ * the vertical component of the unit direction). In reality the discs have the same size; this
++ * exaggeration near the horizon is a stylistic choice that makes sunset more dramatic. */
+ static float disc_scale(float elev_y)
+ {
+     return m_lerpf(1.0f, 0.55f, m_smooth(0.05f, 0.85f, elev_y));
+ }
+ 
++/* Sun and moon discs with alpha blending (the halo needs it). The moon is exactly opposite the sun
++ * (a permanent full moon, as sky_update() states); both change colour near the horizon. */
+ static void draw_celestials(const Sky *s)
+ {
+     static const float sun_hi[3]  = { 1.00f, 0.95f, 0.72f };
+@@ -449,6 +533,11 @@ static void draw_celestials(const Sky *s)
+     glDisable(GL_BLEND);
+ }
+ 
++/* Sets up the three OpenGL lights from the sky: LIGHT0 the sun, LIGHT1 the fill light from above,
++ * LIGHT2 the moon. Only the diffuse colour is used: ambient comes from the global light-model ambient,
++ * and specular is zero because every surface is matte flat-shaded. Light positions are transformed by the
++ * modelview matrix that is current when glLightfv(GL_POSITION) is called, so this must be called after
++ * the VIEW matrix is loaded: the sun then stays fixed in the world while the camera turns. */
+ static void apply_lights(const Sky *s)
+ {
+     static const float zero[4] = { 0.0f, 0.0f, 0.0f, 1.0f };
+@@ -471,6 +560,8 @@ static void apply_lights(const Sky *s)
+ /* ------------------------------------------------------------------ */
+ /* afterburner flames: one translucent orange cone per nozzle           */
+ 
++/* One flame: a fan whose tip (alpha 0, 'len' metres behind the nozzle) fades out, and whose base ring
++ * (alpha 0.6, radius r) sits on the nozzle exit. With smooth shading the opacity falls along the cone. */
+ static void flame_cone(float cx, float cy, float cz, float r, float len)
+ {
+     int i;
+@@ -501,9 +592,9 @@ static void draw_afterburner(const Aircraft *a)
+     glDisable(GL_CULL_FACE);
+     glEnable(GL_BLEND);
+     glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+-    glDepthMask(GL_FALSE);
++    glDepthMask(GL_FALSE);                    /* translucent: must not hide things drawn after it */
+     glShadeModel(GL_SMOOTH);
+-    len = 4.2f * a->ab_level;
++    len = 4.2f * a->ab_level;                 /* the flame grows with the afterburner light-up */
+     for (i = 0; i < d->nnozzle; i++)
+         flame_cone(d->nozzle[i].x, d->nozzle[i].y, d->nozzle[i].z, d->nozzle_r * 1.05f, len);
+     glDepthMask(GL_TRUE);
+@@ -516,13 +607,19 @@ static void draw_afterburner(const Aircraft *a)
+ 
+ #define START_Z   960.0f
+ 
++/* Everything that makes up the running game. Ownership, since step 5:
++ *  - objs   owns all objects, including the player's Aircraft (allocated by the list);
++ *  - ac     is just a convenience pointer to that Aircraft; it stays valid when the object array
++ *           grows, because the Aircraft is a separate allocation (see objects_add_aircraft);
++ *  - parts  is the particle array; it asks objs for hit tests and damage;
++ *  - weap / fx hold the small amounts of state the weapons and effects modules need between steps. */
+ typedef struct Scene {
+     Aircraft *ac;                  /* the player's aircraft: owned by the object list */
+     int player_id;                 /* its object id */
+     ObjectList objs;               /* aircraft, vehicles, airstrips, buildings */
+     ParticleSystem parts;          /* dust, smoke, fire, projectiles */
+-    Weapons weap;
+-    Effects fx;
++    Weapons weap;                  /* gun / rocket timers */
++    Effects fx;                    /* wheel dust, jet blast, crash smoke state */
+     Camera cam;
+     Mesh ac_mesh;
+     Mesh ac_gear;
+@@ -533,7 +630,8 @@ typedef struct Scene {
+ static Scene g_scene;
+ 
+ /* Joystick mapping: change these to suit your stick. Throttle stays on the
+- * keyboard (W/S) unless JOY_AXIS_THROTTLE is set to an axis number. */
++ * keyboard (W/S) unless JOY_AXIS_THROTTLE is set to an axis number.
++ * An axis of (-1) means "not used". Axis values come from plat.c as -1..1. */
+ #define JOY_AXIS_ROLL      0
+ #define JOY_AXIS_PITCH     1
+ #define JOY_AXIS_YAW       (-1)   /* many sticks have a throttle slider here; use A/D */
+@@ -542,10 +640,13 @@ static Scene g_scene;
+ #define JOY_BTN_GEAR       1
+ #define JOY_BTN_CAMERA     2
+ #define JOY_BTN_AFTERBURN  3
+-#define JOY_BTN_GUN        4
+-#define JOY_BTN_ROCKET     5
++#define JOY_BTN_GUN        4      /* hold: cannon (same as the X key) */
++#define JOY_BTN_ROCKET     5      /* hold: rocket, one every 0.25 s (same as V) */
+ 
+-/* (Re)creates what stands and drives in the world from the scenario file; the player's aircraft stays. */
++/* (Re)creates what stands and drives in the world from the scenario file; the player's aircraft stays.
++ * Called at start-up and on every restart, so the convoy starts again from its first position and
++ * destroyed buildings are rebuilt. If the file cannot be found, the game still runs with just the
++ * runway, so a missing data folder is obvious (a message on the console) but never fatal. */
+ static void load_scenario(Scene *sc)
+ {
+     int n;
+@@ -559,6 +660,10 @@ static void load_scenario(Scene *sc)
+     }
+ }
+ 
++/* Restart (R key, and once at start-up): a fresh aircraft on the runway, a clean particle system,
++ * weapons re-armed (the aircraft's own re-init refills the rounds), crash effects cleared, and the
++ * scenario reloaded. The object pose is copied from the new aircraft state right away, otherwise the
++ * first frame would still show the old position. */
+ static void reset_flight(Scene *sc)
+ {
+     aircraft_init(sc->ac, &DEF_G91Y, v3(0.0f, 0.0f, START_Z), 0.0f);
+@@ -570,6 +675,10 @@ static void reset_flight(Scene *sc)
+     load_scenario(sc);
+ }
+ 
++/* Moves cur towards target by at most rate * dt and never overshoots. Used to turn the all-or-nothing
++ * arrow keys into a smooth stick: holding a key ramps the control up over a fraction of a second and
++ * releasing it ramps back, instead of jumping from 0 to full deflection (which would be violent and
++ * unlike a real stick). */
+ static float approach(float cur, float target, float rate, float dt)
+ {
+     float d = target - cur, step = rate * dt;
+@@ -578,17 +687,25 @@ static float approach(float cur, float target, float rate, float dt)
+     return target;
+ }
+ 
++/* Joystick dead zone: ignores the small values an untouched stick reports (drift), and rescales the
++ * rest so the output still reaches +-1 and starts from 0 (no jump when leaving the zone). */
+ static float deadzone(float v)
+ {
+     if (m_fabs(v) < 0.08f) return 0.0f;
+     return v > 0.0f ? (v - 0.08f) / 0.92f : (v + 0.08f) / 0.92f;
+ }
+ 
++/* Text centred horizontally in a window of width w. The font is 6 pixels per character at scale 1, so the
++ * text is half its width (3 px per character) left of the centre. */
+ static void text_center(int w, float y, float scale, float r, float g, float b, const char *s)
+ {
+     font_text((float)w * 0.5f - (float)strlen(s) * 3.0f * scale, y, scale, r, g, b, s);
+ }
+ 
++/* All the text on screen, drawn last, in 2D pixel coordinates (font_begin / font_end set up and
++ * restore the 2D projection). Layout: statistics at the top left; help lines and flight data at the
++ * bottom (the flight data lines are the important ones, so they are bigger and coloured: green normally,
++ * amber under 25 % fuel, red under 10 % or at flameout); warnings in the middle of the screen. */
+ static void draw_hud(const App *app, const Scene *sc, const Report *rep,
+                      int w, int h, int tris)
+ {
+@@ -604,7 +721,7 @@ static void draw_hud(const App *app, const Scene *sc, const Report *rep,
+     lbg = 8.0f * bg + 4.0f;
+ 
+     font_begin(w, h);
+-    hh = (int)app->hour;
++    hh = (int)app->hour;                                   /* time of day as hours and minutes */
+     mm = (int)((app->hour - (float)hh) * 60.0f);
+     SDL_snprintf(buf, sizeof(buf), "FPS %.1f  FRAME %.2f MS  TRIS %d  TIME %02d:%02d",
+                  app->fps, app->frame_ms, tris, hh, mm);
+@@ -634,10 +751,12 @@ static void draw_hud(const App *app, const Scene *sc, const Report *rep,
+     y -= lsm;
+     font_text(6.0f, y, sm, 0.9f, 0.9f, 0.9f, "X CANNON (HOLD)  V ROCKET (TEST, UNLIMITED)");
+ 
++    /* compass heading: atan2(east, north) of the nose direction, with north = -Z; 57.29578 = degrees per radian */
+     hdg = (int)(m_atan2(a->fwd.x, -a->fwd.z) * 57.29578f + 0.5f);
+     if (hdg < 0) hdg += 360;
+     hdg %= 360;
+     y -= lbg + 2.0f;
++    /* line 1: heading, thrust, load factor, angle of attack, gear; flaps and chute are appended only when in use */
+     SDL_snprintf(buf, sizeof(buf), "HDG %03d  THR %d%%  G %.1f  AOA %.1f  GEAR %s",
+                  hdg, (int)(a->thrust_pct + 0.5f), a->g_load,
+                  a->alpha * 57.2958f, a->gear_down ? "DOWN" : "UP");
+@@ -651,12 +770,14 @@ static void draw_hud(const App *app, const Scene *sc, const Report *rep,
+     }
+     font_text(6.0f, y, bg, 0.7f, 1.0f, 0.7f, buf);
+     y -= lbg;
++    /* line 2: speed (m/s * 3.6 = km/h), Mach, altitude above sea level and above the ground, vertical speed */
+     SDL_snprintf(buf, sizeof(buf), "SPD %d KMH  M %.2f  ALT %d M  AGL %d M  VS %.1f M/S",
+                  (int)(a->speed * 3.6f), a->mach, (int)a->pos.y, (int)a->agl, a->vsi);
+     font_text(6.0f, y, bg, 0.7f, 1.0f, 0.7f, buf);
+     y -= lbg;
+     {
+-        float fcap = a->def->fuel_cap > 1.0f ? a->def->fuel_cap : 1.0f;
++        /* line 3: fuel, flow and endurance (kg / (kg/s) / 60 = minutes; 999 when the flow is zero) */
++        float fcap = a->def->fuel_cap > 1.0f ? a->def->fuel_cap : 1.0f;     /* never divide by 0 */
+         float pct = 100.0f * a->fuel / fcap;
+         if (a->flameout)
+             SDL_snprintf(buf, sizeof(buf), "FUEL 0 KG  FLAMEOUT");
+@@ -672,9 +793,10 @@ static void draw_hud(const App *app, const Scene *sc, const Report *rep,
+             font_text(6.0f, y, bg, 0.7f, 1.0f, 0.7f, buf);
+     }
+ 
+-    if (sc->cam.mode == CAM_COCKPIT)
++    if (sc->cam.mode == CAM_COCKPIT)                       /* a simple aiming cross in the cockpit view */
+         text_center(w, (float)h * 0.5f - 4.0f * bg, bg, 0.8f, 1.0f, 0.8f, "+");
+ 
++    /* short messages when the flight model refused a command */
+     if (a->flap_msg)
+         text_center(w, (float)h * 0.34f, bg, 1.0f, 0.8f, 0.2f,
+                     a->flap_msg == 1 ? "TOO FAST TO LOWER THE FLAPS" : "FLAPS OVER-SPEED - BLOWN BACK");
+@@ -683,6 +805,7 @@ static void draw_hud(const App *app, const Scene *sc, const Report *rep,
+                     a->chute_refused == 1 ? "TOO FAST FOR THE DRAG CHUTE"
+                                           : "DRAG CHUTE: ONLY ON THE GROUND, WHILE MOVING");
+ 
++    /* the one big warning: crash > stall > "PULL UP" (under 5 s to impact at the present sink rate, below 400 m) */
+     if (a->crashed) {
+         SDL_snprintf(buf, sizeof(buf), "CRASHED - %s", a->crash_reason);
+         text_center(w, (float)h * 0.30f, bg, 1.0f, 0.3f, 0.3f, buf);
+@@ -695,7 +818,7 @@ static void draw_hud(const App *app, const Scene *sc, const Report *rep,
+             text_center(w, (float)h * 0.30f, bg + 1.0f, 1.0f, 0.3f, 0.3f, "PULL UP");
+     }
+ 
+-    if (app->show_report) {
++    if (app->show_report) {                                /* F1: the capability report, under the statistics */
+         y = 6.0f + lbg + lsm + 8.0f;
+         for (i = 0; i < rep->nlines; i++)
+             font_text(6.0f, y + (float)i * lsm, sm, 1.0f, 0.9f, 0.5f, rep->line[i]);
+@@ -703,6 +826,14 @@ static void draw_hud(const App *app, const Scene *sc, const Report *rep,
+     font_end();
+ }
+ 
++/* Draws one complete frame. Order is important:
++ *   1. clear to the horizon colour (also the fog colour, so far terrain fades into the background);
++ *   2. projection: 60 degree vertical field of view, near plane 2 m, far plane = view range + 2 km;
++ *   3. sky (dome, stars, sun, moon) with only the camera rotation, so it is infinitely far;
++ *   4. the world with the full view matrix: fog, lights, terrain, objects, the aircraft;
++ *   5. particles (they need the finished depth buffer), then the HUD in 2D.
++ * 'tris' counts the triangles drawn, for the HUD. The terrain needs the camera data (TerrainView) to
++ * decide its level of detail from the size of triangles on screen. */
+ static void render(const App *app, const Sky *sky, Scene *sc, const Report *rep, int w, int h)
+ {
+     double top, right;
+@@ -717,7 +848,7 @@ static void render(const App *app, const Sky *sky, Scene *sc, const Report *rep,
+     glMatrixMode(GL_PROJECTION);
+     glLoadIdentity();
+     top = 2.0 * m_tan(30.0f * PI_F / 180.0f);          /* near plane 2 m, 60 deg vertical FOV */
+-    right = top * (double)w / (double)(h > 0 ? h : 1);
++    right = top * (double)w / (double)(h > 0 ? h : 1);     /* wider windows see more to the sides, not less up and down */
+     vdist = terrain_range_dist(sc->terrain.range);
+     glFrustum(-right, right, -top, top, 2.0, (double)vdist + 2000.0);
+     glMatrixMode(GL_MODELVIEW);
+@@ -731,7 +862,8 @@ static void render(const App *app, const Sky *sky, Scene *sc, const Report *rep,
+     draw_stars(sky);
+     draw_celestials(sky);
+ 
+-    /* world */
++    /* world: from here on the depth buffer and back-face culling are on, with flat shading (every
++     * triangle one colour, the look of the project and cheaper than smooth shading) */
+     glLoadMatrixf(view);
+     glEnable(GL_DEPTH_TEST);
+     glDepthFunc(GL_LEQUAL);
+@@ -741,6 +873,8 @@ static void render(const App *app, const Sky *sky, Scene *sc, const Report *rep,
+     glShadeModel(GL_FLAT);
+     glPolygonMode(GL_FRONT_AND_BACK, app->wire ? GL_LINE : GL_FILL);
+ 
++    /* linear fog from 12 % of the view range to the end of it: the terrain disappears into the haze
++     * instead of being cut off at the far plane */
+     if (app->fog_on) {
+         fogc[0] = sky->horizon[0] * 0.92f; fogc[1] = sky->horizon[1] * 0.92f;
+         fogc[2] = sky->horizon[2] * 0.92f; fogc[3] = 1.0f;
+@@ -765,14 +899,19 @@ static void render(const App *app, const Sky *sky, Scene *sc, const Report *rep,
+         glDisable(GL_LIGHTING);
+     }
+ 
++    /* the terrain chooses its triangles from the camera; tan_v, aspect and vp_h let it work out how many
++     * pixels a triangle edge covers */
+     tv.eye = sc->cam.pos; tv.fwd = sc->cam.fwd; tv.up = sc->cam.up; tv.right = sc->cam.right;
+     tv.tan_v = m_tan(30.0f * PI_F / 180.0f);
+     tv.aspect = (float)w / (float)(h > 0 ? h : 1);
+     tv.vp_h = h;
+     tris = terrain_draw(&sc->terrain, &tv);
+ 
++    /* the objects come right after the terrain: both are opaque and write the depth buffer */
+     tris += objects_draw(&sc->objs, sc->cam.pos);        /* runway, buildings, vehicles */
+ 
++    /* the player's aircraft is drawn here and not by objects_draw(): it needs the gear, chute and flames.
++     * In the cockpit view the camera is inside it, so the model is not drawn at all. */
+     if (sc->cam.mode != CAM_COCKPIT) {
+         aircraft_matrix(sc->ac, mdl);
+         glPushMatrix();
+@@ -786,8 +925,8 @@ static void render(const App *app, const Sky *sky, Scene *sc, const Report *rep,
+         draw_afterburner(sc->ac);
+         if (sc->ac->chute_open > 0.01f) {
+             glTranslatef(0.0f, 0.45f, 6.1f);                 /* attachment point at the tail */
+-            glScalef(sc->ac->chute_open, sc->ac->chute_open, sc->ac->chute_open);
+-            glDisable(GL_CULL_FACE);
++            glScalef(sc->ac->chute_open, sc->ac->chute_open, sc->ac->chute_open);   /* grows as it inflates */
++            glDisable(GL_CULL_FACE);                         /* a thin canopy is seen from both sides */
+             mesh_draw(&sc->ac_chute);
+             glEnable(GL_CULL_FACE);
+             tris += sc->ac_chute.ntri;
+@@ -795,7 +934,9 @@ static void render(const App *app, const Sky *sky, Scene *sc, const Report *rep,
+         glPopMatrix();
+     }
+ 
+-    /* particles last: opaque projectile lines, then the semi-transparent sprites */
++    /* particles last: opaque projectile lines, then the semi-transparent sprites. They must come
++     * after everything opaque, so the depth buffer already holds the scene (a smoke puff behind a hill
++     * or a building is then correctly hidden) and the blending has something to blend with. */
+     glDisable(GL_LIGHTING);
+     glPolygonMode(GL_FRONT_AND_BACK, GL_FILL);
+     particles_draw(&sc->parts, &tv, vdist);
+@@ -807,8 +948,9 @@ static void render(const App *app, const Sky *sky, Scene *sc, const Report *rep,
+ /* ------------------------------------------------------------------ */
+ /* model loading                                                       */
+ 
+-/* Loads the airframe (and gear) OBJ of an aircraft; falls back to the built-in
+- * low-poly model when the data folder cannot be found. */
++/* Loads one OBJ file that the game cannot run without. If it cannot be found, shows an error box that
++ * lists the folders that were searched (so the user can see where the data folder should be) and returns 0;
++ * the caller then cleans up and exits. (There is no built-in fallback model any more.) */
+ static int load_required(const char *file, Mesh *m)
+ {
+     char dirs[1024], msg[1600];
+@@ -824,7 +966,9 @@ static int load_required(const char *file, Mesh *m)
+     return 0;
+ }
+ 
+-/* Returns 0 after showing a fatal error when a required model is missing. */
++/* Loads the airframe, and the gear and chute models if the aircraft definition names them (they are
++ * separate files because they are drawn only while the gear is down / the chute is out).
++ * Returns 0 after showing a fatal error when a required model is missing. */
+ static int load_aircraft_meshes(const AircraftDef *d, Mesh *body, Mesh *gear, Mesh *chute)
+ {
+     mesh_init(body);
+@@ -842,9 +986,10 @@ static int load_aircraft_meshes(const AircraftDef *d, Mesh *body, Mesh *gear, Me
+ /* ------------------------------------------------------------------ */
+ /* command line                                                        */
+ 
+-#define DEFAULT_W 640
++#define DEFAULT_W 640            /* small on purpose: software renderers (AROS) are limited by fill rate */
+ #define DEFAULT_H 480
+ 
++/* The values of the command line options, set by parse_args(). */
+ typedef struct Options {
+     int width, height;
+     int fullscreen;
+@@ -856,6 +1001,8 @@ typedef struct Options {
+     int map_only;         /* make / save the map, then exit without a window */
+ } Options;
+ 
++/* The --help text. Printed in two printf calls because C89 compilers only guarantee string literals
++ * of about 500 characters. */
+ static void print_usage(const char *prog)
+ {
+     printf("JetSim - Fiat G.91Y flight simulator\n\n"
+@@ -877,7 +1024,10 @@ static void print_usage(const char *prog)
+            "  -?, --help         show this help\n", TERRAIN_DEFAULT_SEED);
+ }
+ 
+-/* returns 1 = run, 0 = exit normally (help), -1 = exit with an error */
++/* Reads the command line into *o (which main() has filled with the defaults first). Options that take
++ * a value are only accepted when there is a next argument; an unknown or incomplete option prints the
++ * usage and fails, so a typo is never silently ignored. The resolution and frame cap are range checked.
++ * returns 1 = run, 0 = exit normally (help), -1 = exit with an error */
+ static int parse_args(int argc, char *argv[], Options *o)
+ {
+     int i, w, h;
+@@ -935,6 +1085,8 @@ static int parse_args(int argc, char *argv[], Options *o)
+ 
+ /* ------------------------------------------------------------------ */
+ 
++/* Debug builds only: report any OpenGL error flagged since the last check, with the place it was found
++ * (errors stay flagged until read, so check after each major phase). In release builds this vanishes. */
+ #ifdef _DEBUG
+ static void gl_check(const char *where)
+ {
+@@ -946,6 +1098,12 @@ static void gl_check(const char *where)
+ #define gl_check(where) ((void)0)
+ #endif
+ 
++/* Start-up, the main loop and shutdown.
++ *
++ * The loop follows the classic "fix your timestep" pattern: each pass measures how much real time the last
++ * frame took and adds it to an accumulator; the simulation then runs in as many FIXED 1/60 s steps as the
++ * accumulator holds, and one frame is drawn. The physics therefore behaves the same at 20 or 200 fps (the
++ * flight model and particles were tuned for a constant step) and a slow frame just runs several steps. */
+ int main(int argc, char *argv[])
+ {
+     Input in;
+@@ -977,12 +1135,14 @@ int main(int argc, char *argv[])
+     memset(&in, 0, sizeof(in));
+     memset(&app, 0, sizeof(app));
+     memset(&ctl, 0, sizeof(ctl));
+-    ctl.throttle_set = -1.0f;
+-    app.hour = 15.5f;
++    ctl.throttle_set = -1.0f;              /* < 0 = "no absolute throttle setting from a joystick axis" */
++    app.hour = 15.5f;                      /* start in the afternoon */
+     app.fog_on = 1;
+     app.light_on = 1;
+     app.show_report = 0;
+ 
++    /* The terrain comes first, before any window exists: generating it takes seconds, and --map-only
++     * (make or convert a map file, then quit) must work on a machine with no display. */
+     if (opt.map_in) {
+         printf("Loading map %s ...\n", opt.map_in);
+         if (!terrain_load(&sc->terrain, opt.map_in)) {
+@@ -1008,7 +1168,7 @@ int main(int argc, char *argv[])
+         terrain_free(&sc->terrain);
+         return 0;
+     }
+-    terrain_make_current(&sc->terrain);
++    terrain_make_current(&sc->terrain);        /* terrain_height() (used by the physics) reads this terrain */
+ 
+     if (!plat_init(TITLE, opt.width, opt.height, opt.fullscreen)) {
+         terrain_free(&sc->terrain);
+@@ -1018,10 +1178,10 @@ int main(int argc, char *argv[])
+     DBG(("options: %dx%d fullscreen %d fps cap %d vsync %d", opt.width, opt.height,
+          opt.fullscreen, opt.fps_cap, opt.vsync));
+     app.vsync = plat_set_vsync(opt.vsync);
+-    target_ms = opt.fps_cap > 0 ? (unsigned long)(1000 / opt.fps_cap) : 0;
++    target_ms = opt.fps_cap > 0 ? (unsigned long)(1000 / opt.fps_cap) : 0;     /* ms per frame for the cap, 0 = none */
+ 
+     font_init();
+-    assets_init(opt.data_dir);
++    assets_init(opt.data_dir);             /* from here on data files are found (models, scenario) */
+     if (!load_aircraft_meshes(&DEF_G91Y, &sc->ac_mesh, &sc->ac_gear, &sc->ac_chute)) {
+         mesh_free(&sc->ac_mesh);
+         mesh_free(&sc->ac_gear);
+@@ -1030,6 +1190,10 @@ int main(int argc, char *argv[])
+         plat_shutdown();
+         return 1;
+     }
++    /* step 5 start-up order: the object list first; then the object models (a missing model only
++     * hides that object type); then tell the physics which list to ask for collisions
++     * (world_set_objects) and build its air table from the current weather (world_physics_refresh);
++     * only then create the player's aircraft, as the first object. */
+     objects_init(&sc->objs);
+     objects_defs_load();
+     world_set_objects(&sc->objs);
+@@ -1039,7 +1203,7 @@ int main(int argc, char *argv[])
+         plat_fatal("Cannot create the player's aircraft (out of memory?).");
+         return 1;
+     }
+-    particles_init(&sc->parts, 0, &sc->objs);
++    particles_init(&sc->parts, 0, &sc->objs);        /* 0 = default maximum (4000 particles) */
+     reset_flight(sc);
+     query_caps(&rep, app.vsync);
+     gl_check("init");
+@@ -1050,9 +1214,13 @@ int main(int argc, char *argv[])
+         now = plat_ticks();
+         frame_ms = (double)(now - last);
+         last = now;
++        /* Cap a long frame (window dragged, debugger stop, disk stall) at 250 ms: otherwise the accumulator
++         * would hold seconds of time and the game would freeze while it catches up. The simulation just
++         * runs a little slower than real time after such a hiccup. */
+         if (frame_ms > 250.0) frame_ms = 250.0;
+-        dtf = (float)(frame_ms / 1000.0);
++        dtf = (float)(frame_ms / 1000.0);       /* the frame time, for things that ramp per frame (keys, zoom) */
+ 
++        /* input: in.pressed = went down since the last poll (one-shot actions), in.down = held (continuous) */
+         plat_poll(&in);
+         if (in.pressed[KEY_ESC])   in.quit = 1;
+         if (in.pressed[KEY_SPACE]) app.paused = !app.paused;
+@@ -1087,7 +1255,10 @@ int main(int argc, char *argv[])
+         if (in.down[KEY_KP_PLUS])  camera_zoom(&sc->cam, 1.0f - 1.2f * dtf);
+         if (in.down[KEY_KP_MINUS]) camera_zoom(&sc->cam, 1.0f + 1.2f * dtf);
+ 
+-        /* flight controls: keys ramp smoothly, a joystick (if present) adds to them */
++        /* flight controls: keys ramp smoothly, a joystick (if present) adds to them.
++         * kp / kr / ky are the smoothed key deflections (they live across frames); a key ramps in at
++         * 3..4 per second and back to centre faster (6..8 per second). Down arrow = stick back = pitch +1.
++         * The throttle keys do not set the throttle but its RATE of change (0.4 per second). */
+         tgt = (in.down[KEY_DOWN] ? 1.0f : 0.0f) - (in.down[KEY_UP] ? 1.0f : 0.0f);
+         kp = approach(kp, tgt, tgt != 0.0f ? 3.0f : 6.0f, dtf);
+         tgt = (in.down[KEY_RIGHT] ? 1.0f : 0.0f) - (in.down[KEY_LEFT] ? 1.0f : 0.0f);
+@@ -1100,7 +1271,7 @@ int main(int argc, char *argv[])
+         ctl.brake = in.down[KEY_B] ? 1.0f : 0.0f;
+         ctl.throttle_rate = ((in.down[KEY_W] ? 1.0f : 0.0f) - (in.down[KEY_S] ? 1.0f : 0.0f)) * 0.4f;
+         ctl.throttle_set = -1.0f;
+-        if (in.joy_present) {
++        if (in.joy_present) {                  /* the joystick adds to the keys; the sums are clamped to -1..1 */
+             ctl.roll  = m_clampf(ctl.roll  + deadzone(in.joy_axis[JOY_AXIS_ROLL]), -1.0f, 1.0f);
+             ctl.pitch = m_clampf(ctl.pitch + deadzone(in.joy_axis[JOY_AXIS_PITCH]), -1.0f, 1.0f);
+             if (JOY_AXIS_YAW >= 0)
+@@ -1109,6 +1280,9 @@ int main(int argc, char *argv[])
+             if (JOY_AXIS_THROTTLE >= 0)
+                 ctl.throttle_set = m_clampf((1.0f - in.joy_axis[JOY_AXIS_THROTTLE]) * 0.5f, 0.0f, 1.0f);
+         }
++        /* one-shot commands: set here on the key press, and cleared inside the simulation step that
++         * consumes them (below), so a press is never lost if a frame happens to run no step, nor
++         * delivered twice if it runs several */
+         if (in.pressed[KEY_P])
+             ctl.chute_toggle = 1;
+         if (in.pressed[KEY_F])
+@@ -1122,10 +1296,15 @@ int main(int argc, char *argv[])
+             ctl.ab_toggle = 1;
+ 
+         accum += frame_ms;
+-        while (accum >= SIM_DT_MS) {
++        while (accum >= SIM_DT_MS) {                      /* as many fixed steps as the elapsed time allows */
+             float dt = (float)(SIM_DT_MS / 1000.0);
+-            if (!app.paused) {
++            if (!app.paused) {                            /* paused: the world stands still, the camera does not */
+                 app.time += dt;
++                /* Order of one fixed step. The aircraft moves first; the object list mirrors its new
++                 * pose; then the things that depend on it: weapons (launch from the new muzzle
++                 * positions), effects (dust under the new position), the other objects (vehicles drive,
++                 * wrecks smoke), and last the particles (projectiles fly and may hit what the objects
++                 * just did this step). The fire keys are read as "held down", not as one-shot presses. */
+                 aircraft_step(sc->ac, &ctl, dt);
+                 objects_sync_aircraft(&sc->objs);
+                 weapons_update(&sc->weap, sc->ac, sc->player_id, &sc->parts,
+@@ -1139,22 +1318,24 @@ int main(int argc, char *argv[])
+                 ctl.ab_toggle = 0;
+                 ctl.chute_toggle = 0;
+                 ctl.flap_toggle = 0;
+-                if (app.tod_auto) app.hour += dt * 0.5f;
++                if (app.tod_auto) app.hour += dt * 0.5f;       /* F6 automatic time: half an hour per second */
+             }
+             camera_update(&sc->cam, sc->ac, dt);   /* also while paused: inspect the model */
+-            if (in.down[KEY_RBRACKET]) app.hour += dt * 2.0f;
++            if (in.down[KEY_RBRACKET]) app.hour += dt * 2.0f;      /* ] and [ : 2 hours per second, also when paused */
+             if (in.down[KEY_LBRACKET]) app.hour -= dt * 2.0f;
+-            if (app.hour >= 24.0f) app.hour -= 24.0f;
++            if (app.hour >= 24.0f) app.hour -= 24.0f;              /* wrap round midnight */
+             if (app.hour < 0.0f)   app.hour += 24.0f;
+             accum -= SIM_DT_MS;
+         }
+ 
++        /* drawing: once per frame, with whatever state the last step left (no interpolation between steps) */
+         sky_update(&sky, app.hour);
+-        plat_size(&w, &h);
++        plat_size(&w, &h);                    /* the window may have been resized: ask every frame */
+         render(&app, &sky, sc, &rep, w, h);
+         gl_check("render");
+         plat_swap();
+ 
++        /* frame statistics for the HUD: average over half a second so the numbers are readable */
+         fps_frames++;
+         fps_acc += frame_ms;
+         if (fps_acc >= 500.0) {
+@@ -1166,7 +1347,9 @@ int main(int argc, char *argv[])
+             fps_acc = 0.0;
+         }
+ 
+-        /* frame cap: some drivers (AROS) ignore vsync, so the app paces itself */
++        /* frame cap: some drivers (AROS) ignore vsync, so the app paces itself: sleep for whatever is left
++         * of the frame's time slot (measured from the start of this frame). Sleeping also leaves the CPU
++         * to other programs. */
+         if (target_ms > 0) {
+             frame_end = plat_ticks();
+             if (frame_end - now < target_ms)
+@@ -1177,6 +1360,8 @@ int main(int argc, char *argv[])
+     mesh_free(&sc->ac_mesh);
+     mesh_free(&sc->ac_gear);
+     mesh_free(&sc->ac_chute);
++    /* release in reverse order of creation: particles (they point at the objects), the object list
++     * (also frees the player's Aircraft), then the shared object models */
+     particles_free(&sc->parts);
+     objects_free(&sc->objs);
+     objects_defs_free();
+diff --git a/src/mesh.c b/src/mesh.c
+index 4ff806a..3127647 100644
+--- a/src/mesh.c
++++ b/src/mesh.c
+@@ -1,6 +1,15 @@
++/* mesh.c - the game's one model format in memory: flat-shaded triangles.
++ *
++ * Every triangle stores its own three vertices (position, normal, UV, colour) instead of sharing
++ * vertices through an index list. That costs memory but gives exact flat shading (each face has one
++ * normal) and per-face colours, which is how the camouflage and the low-poly look are made. It also
++ * makes drawing a single glDrawArrays call over four arrays, which is cheap on software renderers.
++ * Meshes are built by the OBJ loader (objload.c), the runway builder (models.c) and, for the terrain,
++ * by terrain.c with the same layout. */
+ #include "glh.h"
+ #include "mesh.h"
+ 
++/* An empty mesh, no memory yet. */
+ void mesh_init(Mesh *m)
+ {
+     m->ntri = 0;
+@@ -11,6 +20,7 @@ void mesh_init(Mesh *m)
+     m->col = NULL;
+ }
+ 
++/* Releases the arrays and leaves an empty (reusable) mesh. */
+ void mesh_free(Mesh *m)
+ {
+     SDL_free(m->pos);
+@@ -20,6 +30,7 @@ void mesh_free(Mesh *m)
+     mesh_init(m);
+ }
+ 
++/* Doubles the capacity (64 triangles to start) of all four arrays. Returns 0 if memory ran out. */
+ static int mesh_grow(Mesh *m)
+ {
+     int ncap = m->cap ? m->cap * 2 : 64;
+@@ -42,11 +53,17 @@ static int mesh_grow(Mesh *m)
+     return 1;
+ }
+ 
++/* Adds a triangle with one flat colour and no texture coordinates. */
+ void mesh_tri(Mesh *m, Vec3 a, Vec3 b, Vec3 c, const unsigned char rgb[3])
+ {
+     mesh_tri_uv(m, a, b, c, NULL, rgb);
+ }
+ 
++/* The basic builder everything else uses. The face normal is computed from the winding: the cross
++ * product of two edges points out of the face when the vertices are counter-clockwise seen from
++ * outside, which is why the models must follow that rule (OpenGL also culls back faces by it). The
++ * same normal and colour are stored for all three vertices; alpha is always opaque. UVs are stored
++ * for later texturing but are not used yet. If memory runs out the triangle is silently dropped. */
+ void mesh_tri_uv(Mesh *m, Vec3 a, Vec3 b, Vec3 c, const float *uv, const unsigned char rgb[3])
+ {
+     Vec3 n;
+@@ -81,12 +98,16 @@ void mesh_tri_uv(Mesh *m, Vec3 a, Vec3 b, Vec3 c, const float *uv, const unsigne
+     m->ntri++;
+ }
+ 
++/* A quad as two triangles sharing the diagonal a-c. */
+ void mesh_quad(Mesh *m, Vec3 a, Vec3 b, Vec3 c, Vec3 d, const unsigned char rgb[3])
+ {
+     mesh_tri(m, a, b, c, rgb);
+     mesh_tri(m, a, c, d, rgb);
+ }
+ 
++/* A six-sided solid from 8 corners (bottom 0..3 then the matching top 4..7, see mesh.h). The comment
++ * on each face names its side in the model's axes (+Y up, nose -Z). The corner order inside every
++ * mesh_quad call is the counter-clockwise order seen from outside. */
+ void mesh_hexa(Mesh *m, const Vec3 v[8], const unsigned char rgb[3])
+ {
+     mesh_quad(m, v[4], v[7], v[6], v[5], rgb);  /* top    (+y) */
+@@ -97,6 +118,7 @@ void mesh_hexa(Mesh *m, const Vec3 v[8], const unsigned char rgb[3])
+     mesh_quad(m, v[0], v[3], v[7], v[4], rgb);  /* left   (-x) */
+ }
+ 
++/* Same solid with separate colours for the top, the four sides and the bottom. */
+ void mesh_hexa3(Mesh *m, const Vec3 v[8], const unsigned char top[3],
+                 const unsigned char side[3], const unsigned char bottom[3])
+ {
+@@ -108,6 +130,7 @@ void mesh_hexa3(Mesh *m, const Vec3 v[8], const unsigned char top[3],
+     mesh_quad(m, v[0], v[3], v[7], v[4], side);
+ }
+ 
++/* An axis-aligned box from its centre and half sizes (the 8 corners, then mesh_hexa). */
+ void mesh_box(Mesh *m, Vec3 c, Vec3 h, const unsigned char rgb[3])
+ {
+     Vec3 v[8];
+@@ -122,6 +145,8 @@ void mesh_box(Mesh *m, Vec3 c, Vec3 h, const unsigned char rgb[3])
+     mesh_hexa(m, v, rgb);
+ }
+ 
++/* Draws the mesh with vertex arrays: one glDrawArrays call for all triangles. The caller sets the
++ * transform, lighting and fog state. Client states are enabled only for the duration of the call. */
+ void mesh_draw(const Mesh *m)
+ {
+     if (m->ntri <= 0)
+diff --git a/src/models.c b/src/models.c
+index b2f7f6e..590adda 100644
+--- a/src/models.c
++++ b/src/models.c
+@@ -1,18 +1,28 @@
++/* models.c - models that are built by code instead of loaded from an OBJ file.
++ * Only the runway: it is just flat rectangles, so generating it is shorter than a file and its
++ * dimensions are easy to change here. (The terrain is in terrain.c; aircraft, vehicles and buildings
++ * are OBJ files.) The objects module uses model_build_runway as the "builder" of the 'runway' object. */
+ #include "models.h"
+ 
+ typedef unsigned char U8;
+ 
+ /* ------------------------------------------------------------------ */
+ 
+-
+ /* ------------------------------------------------------------------ */
+ /* runway: flat quads just above the terrain (draw with polygon offset) */
+ 
++/* A horizontal rectangle at height y, from corner (x0, z0) to (x1, z1), facing up. The corner order
++ * gives a counter-clockwise winding seen from above, so it is visible from above and culled from below. */
+ static void flat_quad(Mesh *m, float x0, float z0, float x1, float z1, float y, const U8 *col)
+ {
+     mesh_quad(m, v3(x0, y, z0), v3(x0, y, z1), v3(x1, y, z1), v3(x1, y, z0), col);
+ }
+ 
++/* The runway: dark asphalt 44 m x 2100 m centred on the origin and running along Z, with white
++ * paint on top: two edge lines, centre dashes (30 m painted, 30 m gap) and two sets of 8 threshold
++ * bars at the ends. The paint is 2 cm above the asphalt (0.12 against 0.10 m) and the whole thing about
++ * 10 cm above the terrain, which is flat (height 0) around the airfield; objects_draw() adds a polygon
++ * offset so the layers do not flicker against each other or the ground (z-fighting). */
+ void model_build_runway(Mesh *m)
+ {
+     static const U8 ASPHALT[3] = {  66,  66,  70 };
+diff --git a/src/objects.c b/src/objects.c
+index bdec377..c15ec32 100644
+--- a/src/objects.c
++++ b/src/objects.c
+@@ -1,3 +1,14 @@
++/* objects.c - the object list: everything that stands, drives or flies in the world.
++ *
++ * Three layers live here:
++ *  1. DEFINITIONS (g_defs): one ObjectDef per kind of object. This is the "data" the brief asks for:
++ *     a truck, a shed or an aircraft differ only by a row in a table (model, collision box, health...).
++ *  2. THE LIST: a DArray of Object, plus add / remove / find by id and the scenario file reader.
++ *  3. BEHAVIOUR: vehicles driving, wrecks burning, damage, blast splash, collision tests and drawing.
++ *
++ * Collision shape: every solid object is an oriented box (half sizes hx, hz on the ground plane,
++ * height hy above the origin) in the object's own frame. Boxes are cheap to test, accurate enough
++ * for a truck or a shed, and a ray or point is tested by first converting it into that frame. */
+ #include <stdio.h>
+ #include <stdlib.h>
+ #include <string.h>
+@@ -13,12 +24,24 @@
+ #include "glh.h"
+ #endif
+ 
+-#define WRECK_SQUASH 0.35f              /* a destroyed object is this much of its height */
+-#define DEG2RAD_O    0.01745329f
++#define WRECK_SQUASH 0.35f              /* a destroyed object is this much of its height: the same factor scales
++                                         * the drawn model AND the collision box, so what you see is what you hit */
++#define DEG2RAD_O    0.01745329f        /* the scenario file uses degrees, the code uses radians */
+ 
+ /* ------------------------------------------------------------------ */
+ /* definitions: add new object types here (and their OBJ under data/objects)                         */
+ 
++/* One row per object type. To add a new one: drop its OBJ/MTL into data/objects/, add a row, and
++ * use its name in data/scenario.txt. Column notes:
++ *  - hx, hy, hz: collision box (half width, height above the origin, half length), metres.
++ *    0 means "not solid": the runway is flat, you drive and land on it instead of hitting it.
++ *  - health: damage needed to destroy it (a cannon round does 25, a rocket 300 + splash).
++ *  - speed: default driving speed of a vehicle; the scenario can override it per object.
++ *  - draw: distance beyond which it is not drawn (the runway is always drawn: it is huge and flat).
++ *  - fire: how big its smoke and fire are once destroyed (1 = a truck, 4 = a fuel tank).
++ *  - the player's aircraft has no model here: main.c draws it (gear, chute, afterburner).
++ * The trailing { 0, 0, NULL... }, 0 initialises the Mesh and the 'loaded' flag; they are filled
++ * in by objects_defs_load(). */
+ static ObjectDef g_defs[] = {
+     /* name          type          model file                  builder             hx    hy    hz   health speed draw   fire  aircraft */
+     { "g91y",        OBJ_AIRCRAFT, NULL,                       NULL,               0.0f, 0.0f, 0.0f,   1.0f, 0.0f, 0.0f, 1.0f, &DEF_G91Y, { 0, 0, NULL, NULL, NULL, NULL }, 0 },
+@@ -30,6 +53,7 @@ static ObjectDef g_defs[] = {
+ 
+ #define NDEFS ((int)(sizeof(g_defs) / sizeof(g_defs[0])))
+ 
++/* Looks a type up by the name used in the scenario file. NULL if there is no such type. */
+ const ObjectDef *objects_find_def(const char *name)
+ {
+     int i;
+@@ -39,6 +63,10 @@ const ObjectDef *objects_find_def(const char *name)
+     return NULL;
+ }
+ 
++/* Loads every model once, at start-up (needs assets_init() first and, for the OpenGL build,
++ * nothing else: meshes are plain arrays, drawn later). A model that is missing is NOT fatal:
++ * the objects of that type simply stay invisible (but still collide), and a message tells the
++ * user which file to supply. Returns 1 if everything loaded. */
+ int objects_defs_load(void)
+ {
+     int i, ok = 1;
+@@ -60,6 +88,7 @@ int objects_defs_load(void)
+     return ok;
+ }
+ 
++/* Frees the meshes (the table itself is static). Safe to call twice. */
+ void objects_defs_free(void)
+ {
+     int i;
+@@ -72,12 +101,17 @@ void objects_defs_free(void)
+ /* ------------------------------------------------------------------ */
+ /* the list                                                            */
+ 
++/* The list starts empty. max = 0: no limit (a scenario has hundreds of objects at most).
++ * Ids start at 1, grow with every object added, and are NEVER reused, so an id kept by a
++ * projectile or a mission goal cannot accidentally point at a different object later. */
+ void objects_init(ObjectList *l)
+ {
+     da_init(&l->a, (int)sizeof(Object), 0);
+     l->next_id = 1;
+ }
+ 
++/* Frees the list and the Aircraft structs it owns (aircraft are malloc'd one by one, see
++ * objects_add_aircraft). */
+ void objects_free(ObjectList *l)
+ {
+     int i;
+@@ -89,11 +123,16 @@ void objects_free(ObjectList *l)
+ 
+ int objects_count(const ObjectList *l) { return l->a.n; }
+ 
++/* The object at array position 0..count-1, for loops over the whole list (positions change when
++ * objects are removed, so use the id to remember an object). NULL if out of range. */
+ Object *objects_at(ObjectList *l, int index)
+ {
+     return (index >= 0 && index < l->a.n) ? DA_AT(&l->a, Object, index) : NULL;
+ }
+ 
++/* Finds an object by id (linear search: the list is short and lookups are rare compared with
++ * the per-frame loops). The returned pointer is valid only until the next add or remove, because
++ * the array can move: use it immediately and do not store it. NULL if the id is gone. */
+ Object *objects_get(ObjectList *l, int id)
+ {
+     int i;
+@@ -103,7 +142,10 @@ Object *objects_get(ObjectList *l, int id)
+     return NULL;
+ }
+ 
+-/* base height under a footprint: the highest of the centre and the four corners */
++/* Base height under a footprint: the highest of the centre and the four corners.
++ * A building on a slope must not float in the air at its high side, so it is put on the
++ * highest point and sinks slightly into the ground on the low side (the model has a plain
++ * bottom, so the "foundation" hides there). Vehicles instead follow the ground exactly. */
+ static float footprint_height(const Object *o)
+ {
+     float hx = o->def->hx, hz = o->def->hz, best, h;
+@@ -121,9 +163,13 @@ static float footprint_height(const Object *o)
+     return best;
+ }
+ 
+-/* attitude of a ground object: heading, and for vehicles the terrain normal as up */
++/* Attitude of a ground object from its heading. Buildings stay upright (up = +Y). A vehicle
++ * leans with the terrain: its up is the ground normal, and its forward direction is the heading
++ * direction with the part along the normal removed, so it points up or down a slope correctly.
++ * Basis convention (same as the aircraft): fwd = up x right  =>  right = fwd x up. */
+ static void orient_ground(Object *o)
+ {
++    /* heading 0 = north = -Z, 90 degrees = east = +X */
+     Vec3 f = v3(m_sin(o->heading), 0.0f, -m_cos(o->heading)), n = v3(0.0f, 1.0f, 0.0f);
+     if (o->type == OBJ_VEHICLE)
+         n = world_ground_normal(o->pos.x, o->pos.z);
+@@ -133,12 +179,15 @@ static void orient_ground(Object *o)
+     o->right = v3_cross(f, n);
+ }
+ 
++/* Adds a ground object (vehicle, airstrip, building) at x,z; pos.y is ignored because the object
++ * is put on the terrain. Returns its id, or -1 if the def is wrong or memory ran out.
++ * Aircraft go through objects_add_aircraft(): they need an Aircraft struct. */
+ int objects_add(ObjectList *l, const ObjectDef *def, Vec3 pos, float heading, float speed)
+ {
+     Object *o;
+     if (!def || def->type == OBJ_AIRCRAFT)
+         return -1;
+-    o = (Object *)da_push(&l->a);
++    o = (Object *)da_push(&l->a);                   /* zero-filled: vel, destroyed, burn, emit all start at 0 */
+     if (!o)
+         return -1;
+     o->id = l->next_id++;
+@@ -156,6 +205,10 @@ int objects_add(ObjectList *l, const ObjectDef *def, Vec3 pos, float heading, fl
+     return o->id;
+ }
+ 
++/* Adds a flying object. The Aircraft struct (about a kilobyte of flight state) is allocated
++ * separately and OWNED by the list: the list array moves when it grows, but the Aircraft does
++ * not, so main.c can keep a plain 'Aircraft *' for the player across the whole game. *out
++ * receives that pointer. The Object only mirrors the pose (see objects_sync_aircraft). */
+ int objects_add_aircraft(ObjectList *l, const ObjectDef *def, Vec3 pos, float heading, Aircraft **out)
+ {
+     Object *o;
+@@ -182,6 +235,7 @@ int objects_add_aircraft(ObjectList *l, const ObjectDef *def, Vec3 pos, float he
+     return o->id;
+ }
+ 
++/* Removes by id. Order is not kept (swap-remove): nobody relies on the order of the list. */
+ void objects_remove(ObjectList *l, int id)
+ {
+     int i;
+@@ -195,6 +249,9 @@ void objects_remove(ObjectList *l, int id)
+     }
+ }
+ 
++/* Used when a flight is restarted: scenery and vehicles are rebuilt from the scenario file
++ * (the convoy goes back to its start), but the player's aircraft object stays. Walks backwards
++ * so that swap-removing an element never skips one. */
+ void objects_clear_ground(ObjectList *l)
+ {
+     int i;
+@@ -203,6 +260,12 @@ void objects_clear_ground(ObjectList *l)
+             da_remove_swap(&l->a, i);
+ }
+ 
++/* Reads a text scenario: one "object <def> <x> <z> <heading> [speed]" per line, '#' starts a
++ * comment line. Done by hand (line by line, sscanf per line) instead of one big fscanf so that a
++ * typo is reported with its line number and the rest of the file still loads. The file comes
++ * through assets_read(), so it is found the same way as models (data/, ../data/, ...). Returns
++ * how many objects were placed, or -1 if the file does not exist (the caller then falls back to
++ * a minimal scenario). */
+ int objects_load_scenario(ObjectList *l, const char *file)
+ {
+     char *text, *p, *end, line[200], name[40];
+@@ -216,7 +279,7 @@ int objects_load_scenario(ObjectList *l, const char *file)
+         return -1;
+     p = text;
+     while (*p) {
+-        end = p;
++        end = p;                                    /* find the end of this line */
+         while (*end && *end != '\n') end++;
+         n = (int)(end - p);
+         if (n > (int)sizeof(line) - 1) n = (int)sizeof(line) - 1;
+@@ -226,7 +289,7 @@ int objects_load_scenario(ObjectList *l, const char *file)
+         ln++;
+         if (line[0] == '#' || line[0] == '\0' || line[0] == '\r')
+             continue;
+-        sp = -1.0f;
++        sp = -1.0f;                                 /* -1 = no speed given: use the def's default */
+         got = sscanf(line, " object %39s %f %f %f %f", name, &x, &z, &hd, &sp);
+         if (got < 4) {
+             if (strncmp(line, "object", 6) == 0)
+@@ -248,6 +311,9 @@ int objects_load_scenario(ObjectList *l, const char *file)
+ /* ------------------------------------------------------------------ */
+ /* update                                                              */
+ 
++/* The aircraft is simulated by flight.c on its own Aircraft struct; this copies the result into
++ * the Object so that everything else (collision, drawing code, the AI later) can treat the
++ * aircraft like any other object. Call after aircraft_step(). */
+ void objects_sync_aircraft(ObjectList *l)
+ {
+     int i;
+@@ -263,6 +329,12 @@ void objects_sync_aircraft(ObjectList *l)
+     }
+ }
+ 
++/* One fixed simulation step for everything except aircraft:
++ *  - a wreck burns for o->burn seconds: it emits smoke (and, for the first part, fire) at a rate
++ *    proportional to the 'fire' size of its type, so a fuel tank smokes much more than a truck;
++ *  - a vehicle drives along its heading, follows the terrain, and stops if the way gets too steep
++ *    (ground normal.y < 0.82, i.e. a slope above about 35 degrees) or the map ends.
++ * ps may be NULL (then wrecks are silent: used by the tests). */
+ void objects_update(ObjectList *l, ParticleSystem *ps, float dt)
+ {
+     int i, k, n;
+@@ -277,6 +349,8 @@ void objects_update(ObjectList *l, ParticleSystem *ps, float dt)
+             if (o->burn > 0.0f) {
+                 o->burn -= dt;
+                 if (ps) {
++                    /* emission accumulator: 6 puffs/s per unit of "fire"; the fractional part carries
++                     * over to the next step, so the rate is right even at small dt */
+                     o->emit += dt * 6.0f * o->def->fire;
+                     n = (int)o->emit;
+                     o->emit -= (float)n;
+@@ -284,8 +358,9 @@ void objects_update(ObjectList *l, ParticleSystem *ps, float dt)
+                     for (k = 0; k < n; k++) {
+                         e = (float)k;
+                         v = v3(0.0f, 0.5f, 0.0f);
+-                        c.x += 0.2f * m_sin(e * 7.0f + o->burn);
++                        c.x += 0.2f * m_sin(e * 7.0f + o->burn);   /* tiny wobble so the puffs do not stack */
+                         particles_spawn(ps, PK_SMOKE, c, v, 1.0f + 0.3f * o->def->fire);
++                        /* flames only during the first part of the burn, and only on a third of the puffs */
+                         if (o->burn > 15.0f && ((int)(o->burn * 10.0f) + k) % 3 == 0)
+                             particles_spawn(ps, PK_FIRE, c, v, 0.7f + 0.2f * o->def->fire);
+                     }
+@@ -294,7 +369,10 @@ void objects_update(ObjectList *l, ParticleSystem *ps, float dt)
+             continue;
+         }
+         if (o->type == OBJ_VEHICLE && o->speed != 0.0f) {
++            /* candidate position one step ahead, along the heading on the ground plane */
+             Vec3 np = v3_add(o->pos, v3_scale(v3(m_sin(o->heading), 0.0f, -m_cos(o->heading)), o->speed * dt));
++            /* the +-2000 m checks make a convoy stop 2 km before the map edge, so it never
++             * reaches the border itself */
+             if (!world_inside_map(np.x, np.z) || !world_inside_map(np.x + 2000.0f, np.z + 2000.0f) ||
+                 !world_inside_map(np.x - 2000.0f, np.z - 2000.0f) ||
+                 world_ground_normal(np.x, np.z).y < 0.82f) {
+@@ -313,6 +391,12 @@ void objects_update(ObjectList *l, ParticleSystem *ps, float dt)
+ /* ------------------------------------------------------------------ */
+ /* damage                                                              */
+ 
++/* Applies damage to one object. Aircraft and airstrips cannot be damaged yet (the aircraft is not
++ * a target until the AI step; the runway is just a painted surface). When health reaches 0 the
++ * object becomes a WRECK: it stays in the list, still solid, drawn squashed to 35% of its height,
++ * smoking and burning for 30 s plus 25 s per unit of 'fire'. Keeping a wreck instead of deleting
++ * the object is cheaper than a second model, and the mission logic can still count it as
++ * "destroyed". Returns 1 only on the hit that destroys it, so callers can score kills once. */
+ int objects_damage(ObjectList *l, ParticleSystem *ps, int id, float amount)
+ {
+     Object *o = objects_get(l, id);
+@@ -326,17 +410,23 @@ int objects_damage(ObjectList *l, ParticleSystem *ps, int id, float amount)
+     o->speed = 0.0f;
+     o->vel = v3(0.0f, 0.0f, 0.0f);
+     o->burn = 30.0f + 25.0f * o->def->fire;
+-    c = v3_add(o->pos, v3_scale(o->up, o->def->hy * 0.5f));
++    c = v3_add(o->pos, v3_scale(o->up, o->def->hy * 0.5f));      /* explosion at half height */
+     if (ps)
+         particles_explosion(ps, c, 0.6f + 0.35f * o->def->fire);
+     return 1;
+ }
+ 
++/* Current height of the collision box: a wreck is lower. */
+ static float box_height(const Object *o)
+ {
+     return o->def->hy * (o->destroyed ? WRECK_SQUASH : 1.0f);
+ }
+ 
++/* Blast damage (rocket warhead): every solid, not yet destroyed object whose BOX is within
++ * 'radius' of the centre c takes damage that falls off linearly from the full value at the box
++ * surface to 0 at the radius. Distance is measured to the nearest point of the box (found by
++ * clamping the centre, converted into the object's frame, to the box) and not to the object's
++ * origin, so a big shed is hurt by a blast next to its wall even if its middle is far away. */
+ void objects_splash(ObjectList *l, ParticleSystem *ps, Vec3 c, float radius, float damage)
+ {
+     int i;
+@@ -347,7 +437,7 @@ void objects_splash(ObjectList *l, ParticleSystem *ps, Vec3 c, float radius, flo
+         if (o->type == OBJ_AIRCRAFT || o->type == OBJ_AIRSTRIP || o->destroyed || o->def->hx <= 0.0f)
+             continue;
+         d = v3_sub(c, o->pos);
+-        lx = v3_dot(d, o->right); ly = v3_dot(d, o->up); lz = v3_dot(d, o->fwd);
++        lx = v3_dot(d, o->right); ly = v3_dot(d, o->up); lz = v3_dot(d, o->fwd);     /* blast centre in the object's frame */
+         q = v3(m_clampf(lx, -o->def->hx, o->def->hx), m_clampf(ly, 0.0f, box_height(o)), m_clampf(lz, -o->def->hz, o->def->hz));
+         d2 = (lx - q.x) * (lx - q.x) + (ly - q.y) * (ly - q.y) + (lz - q.z) * (lz - q.z);
+         dist = m_sqrt(d2);
+@@ -361,6 +451,10 @@ void objects_splash(ObjectList *l, ParticleSystem *ps, Vec3 c, float radius, flo
+ /* ------------------------------------------------------------------ */
+ /* collision                                                           */
+ 
++/* Is the point inside any solid object? Convert it into each object's local frame (dot products
++ * with right/up/fwd) and compare with the half sizes. The cheap horizontal distance test first
++ * rejects almost every object without doing the dot products; the 50 m margin (2500 = 50^2)
++ * keeps it safe whatever the object's heading. */
+ int objects_point_solid(const ObjectList *l, Vec3 p)
+ {
+     int i;
+@@ -380,7 +474,12 @@ int objects_point_solid(const ObjectList *l, Vec3 p)
+     return 0;
+ }
+ 
+-/* segment against an oriented box (slab test in the object's frame) */
++/* Segment a->b against one oriented box, "slab" method: in the box frame the box is three pairs
++ * of parallel planes; for each axis find the parameter t where the segment enters and leaves that
++ * pair of planes. The segment is inside the box between the LATEST entry (t0) and the EARLIEST exit
++ * (t1); if t0 > t1 the slabs do not overlap and it misses. The axis that gave the latest entry is the
++ * face that was hit, which gives the outward normal (needed for impact effects: dust and fire fly
++ * out of the face, not into the object). Writes the entry parameter 0..1 and the normal. */
+ static int seg_box(const Object *o, Vec3 a, Vec3 b, float *tout, Vec3 *nout)
+ {
+     Vec3 da = v3_sub(a, o->pos), db = v3_sub(b, o->pos), axis[3], nn;
+@@ -396,6 +495,7 @@ static int seg_box(const Object *o, Vec3 a, Vec3 b, float *tout, Vec3 *nout)
+     for (i = 0; i < 3; i++) {
+         d = lb[i] - la[i];
+         if (m_fabs(d) < 1e-6f) {
++            /* segment parallel to this pair of planes: it either stays between them or misses */
+             if (la[i] < lo[i] || la[i] > hi[i]) return 0;
+             continue;
+         }
+@@ -413,6 +513,8 @@ static int seg_box(const Object *o, Vec3 a, Vec3 b, float *tout, Vec3 *nout)
+     return 1;
+ }
+ 
++/* Nearest hit of a->b among all solid objects (skipping 'ignore', so a shooter cannot hit itself).
++ * *t = 0..1 along the segment, *id = the object, *n = outward face normal. */
+ int objects_segment_hit(const ObjectList *l, Vec3 a, Vec3 b, int ignore, float *t, int *id, Vec3 *n)
+ {
+     int i, found = 0;
+@@ -437,6 +539,10 @@ int objects_segment_hit(const ObjectList *l, Vec3 a, Vec3 b, int ignore, float *
+ /* drawing                                                             */
+ 
+ #ifndef TERRAIN_NO_GL
++/* Draws the scenery and vehicles (not aircraft: main.c draws the player's, with gear and chute).
++ * Each object is drawn by loading its pose as a model matrix: columns right, up, -fwd, position
++ * (the model's nose / front is -Z, like the aircraft). Objects farther than their draw distance
++ * (horizontal, cheap) are skipped. Returns the triangle count for the HUD statistics. */
+ int objects_draw(const ObjectList *l, Vec3 eye)
+ {
+     int i, tris = 0;
+@@ -459,12 +565,16 @@ int objects_draw(const ObjectList *l, Vec3 eye)
+         glPushMatrix();
+         glMultMatrixf(m);
+         if (o->type == OBJ_AIRSTRIP) {
++            /* the runway lies exactly on the terrain: pull it slightly towards the camera in the
++             * depth buffer so it does not flicker against the ground (z-fighting) */
+             glEnable(GL_POLYGON_OFFSET_FILL);
+             glPolygonOffset(-2.0f, -2.0f);
+             mesh_draw(&d->mesh);
+             glDisable(GL_POLYGON_OFFSET_FILL);
+         } else {
+             if (o->destroyed) {
++                /* wreck: squash the model vertically; GL_NORMALIZE keeps the lighting correct,
++                 * because the scale would otherwise change the length of the normals */
+                 glEnable(GL_NORMALIZE);
+                 glScalef(1.0f, WRECK_SQUASH, 1.0f);
+             }
+diff --git a/src/objload.c b/src/objload.c
+index ba4fb3f..abea81f 100644
+--- a/src/objload.c
++++ b/src/objload.c
+@@ -1,3 +1,15 @@
++/* objload.c - reads Wavefront OBJ models (and their MTL colours) into a Mesh.
++ *
++ * OBJ is a plain-text format every modelling tool (Blender) can export, which is why it is the game's
++ * model format: aircraft, vehicles and buildings are data files, not code. The loader reads the file
++ * line by line and handles only what the game needs:
++ *   v x y z               vertex positions (collected in a table),
++ *   vt u v                texture coordinates (kept for later, not used yet),
++ *   f a b c ...           faces (indices into the tables; 1-based, or negative = counted from the end),
++ *   mtllib / usemtl       material file and the current material,
++ * and, in the MTL file, "newmtl" and "Kd r g b" (the diffuse colour). Everything else (normals, smoothing
++ * groups, textures, ...) is skipped. Faces get the colour of the material in force when they appear;
++ * polygons are cut into triangles as a fan. Normals are recomputed per face by mesh_tri_uv. */
+ #include <stdlib.h>
+ #include <string.h>
+ #include "glh.h"
+@@ -5,14 +17,16 @@
+ #include "objload.h"
+ 
+ #define MAX_MATS     128
+-#define MAX_FACE_V   64
++#define MAX_FACE_V   64          /* most corners of one face that are read */
+ #define NAME_LEN     64
+ 
++/* A material is just a name and an 8-bit RGB colour. */
+ typedef struct Material {
+     char name[NAME_LEN];
+     unsigned char rgb[3];
+ } Material;
+ 
++/* Scratch tables for one load: all vertices and UVs of the file, and its materials. */
+ typedef struct ObjData {
+     Vec3  *v;   int nv, capv;
+     float *vt;  int nvt, capvt;     /* 2 floats each */
+@@ -25,6 +39,7 @@ static const unsigned char DEFAULT_RGB[3] = { 190, 190, 190 };
+ /* ------------------------------------------------------------------ */
+ /* small parsing helpers                                               */
+ 
++/* Steps over spaces and tabs. */
+ static const char *skip_ws(const char *p)
+ {
+     while (*p == ' ' || *p == '\t')
+@@ -32,6 +47,8 @@ static const char *skip_ws(const char *p)
+     return p;
+ }
+ 
++/* Reads one number (strtod accepts "1", "-0.5", "1e-3"...). Returns the position after it, or NULL
++ * if there is no number. */
+ static const char *parse_float(const char *p, float *out)
+ {
+     char *end;
+@@ -59,6 +76,8 @@ static void rest_of_line(const char *p, char *dst, int n)
+     dst[len] = '\0';
+ }
+ 
++/* True if the line starts with the word 'key' followed by a space or tab (so "v" does not match
++ * "vt", and "Kd" does not match "Kds"). */
+ static int keyword(const char *line, const char *key)
+ {
+     size_t n = strlen(key);
+@@ -68,6 +87,10 @@ static int keyword(const char *line, const char *key)
+ /* ------------------------------------------------------------------ */
+ /* MTL                                                                 */
+ 
++/* Reads the material library named by "mtllib". It is looked up in the same folder as the OBJ file
++ * (the folder part of the OBJ name is put in front). Only the diffuse colour Kd (floats 0..1) is used,
++ * converted to 8 bits. A missing file is not fatal: faces then get a default grey and a message
++ * says so. */
+ static void load_mtl(ObjData *d, const char *objname, const char *mtlname)
+ {
+     char path[256], dir[256], *buf, *line, *next;
+@@ -113,6 +136,7 @@ static void load_mtl(ObjData *d, const char *objname, const char *mtlname)
+     assets_free(buf);
+ }
+ 
++/* Index of a material by name, or -1 (the face then gets the default grey). */
+ static int find_mat(const ObjData *d, const char *name)
+ {
+     int i;
+@@ -125,7 +149,11 @@ static int find_mat(const ObjData *d, const char *name)
+ /* ------------------------------------------------------------------ */
+ /* faces                                                               */
+ 
+-/* parses one "v", "v/vt", "v//vn" or "v/vt/vn" token; returns end or NULL */
++/* Parses one face corner: "v", "v/vt", "v//vn" or "v/vt/vn". A positive index counts from 1, a negative
++ * one from the end of the table so far (-1 = the last vertex defined). The normal index is skipped
++ * because the normals are recomputed. Returns the position after the token, or NULL if the token is
++ * malformed or the vertex index is out of range (then the whole face is dropped). *ti = -1 if the corner
++ * has no texture coordinate. */
+ static const char *parse_face_vertex(const char *p, int nv, int nvt, int *vi, int *ti)
+ {
+     char *end;
+@@ -160,6 +188,9 @@ static const char *parse_face_vertex(const char *p, int nv, int nvt, int *vi, in
+     return p;
+ }
+ 
++/* Reads a face line and adds its triangles. Corners 0, i, i+1 for i = 1.. make a fan, which is correct
++ * for convex polygons (quads, the usual case). Vertices are scaled here (the 'scale' argument of
++ * obj_load). Also grows the bounding box in 'info'. */
+ static void add_face(ObjData *d, Mesh *out, const char *p, const unsigned char *rgb,
+                      float scale, ObjInfo *info)
+ {
+@@ -203,6 +234,7 @@ static void add_face(ObjData *d, Mesh *out, const char *p, const unsigned char *
+ 
+ /* ------------------------------------------------------------------ */
+ 
++/* Append to the vertex / UV tables (doubling, starting at 1024). Return 0 if memory ran out. */
+ static int push_vertex(ObjData *d, Vec3 p)
+ {
+     if (d->nv >= d->capv) {
+@@ -216,6 +248,8 @@ static int push_vertex(ObjData *d, Vec3 p)
+     return 1;
+ }
+ 
++/* Appends one texture coordinate to the growing list (capacity doubles, starting at 1024). Returns
++ * 1 on success, 0 if memory ran out. UVs are kept for later texturing even though meshes are flat coloured. */
+ static int push_uv(ObjData *d, float u, float v)
+ {
+     if (d->nvt >= d->capvt) {
+@@ -231,6 +265,11 @@ static int push_uv(ObjData *d, float u, float v)
+     return 1;
+ }
+ 
++/* Loads 'name' (relative to the data folder) and APPENDS its triangles to 'out', so several files can
++ * be merged into one mesh. 'scale' multiplies every coordinate (1.0 = the file is in metres). The
++ * file is read whole and cut into lines in place (each newline is overwritten by a NUL), which
++ * needs no extra memory. Returns 1 on success, 0 if the file is missing or contains no faces
++ * (both are reported with SDL_Log). 'info' (optional) receives the bounding box and counts. */
+ int obj_load(const char *name, float scale, Mesh *out, ObjInfo *info)
+ {
+     ObjData d;
+diff --git a/src/particles.c b/src/particles.c
+index bd83991..fd8cc6e 100644
+--- a/src/particles.c
++++ b/src/particles.c
+@@ -1,3 +1,20 @@
++/* particles.c - dust, smoke, fire and projectiles.
++ *
++ * Everything lives in one DArray of Particle, and each particle is one of five kinds:
++ *   SPRITES (dust, smoke, fire): soft see-through discs with a limited life. They grow, fade in
++ *     quickly and fade out slowly, and die when their life is over.
++ *   PROJECTILES (cannon round, rocket): opaque 3D lines with NO life limit. They end only when they
++ *     hit something, leave the map or go above 40 km.
++ *
++ * "Obeying the physics of the game" means the particles use the same ingredients as the aircraft:
++ *   - gravity (WORLD_G),
++ *   - drag from the air density at their altitude (world_air), applied against the wind,
++ *   - hot gases are buoyant (Archimedes: lighter than the air around them while they are warmer),
++ *   - the speed of whatever launched them is added at launch (a round fired at 200 m/s from an
++ *     aircraft flying at 200 m/s starts at muzzle speed + 200 m/s),
++ *   - collisions with the real terrain height and the real object boxes.
++ * All of it runs in the fixed 60 Hz simulation step, so results do not depend on the frame rate
++ * and pausing the game freezes the particles too. */
+ #include <string.h>
+ #include "particles.h"
+ #include "objects.h"
+@@ -10,12 +27,17 @@
+ /* ------------------------------------------------------------------ */
+ /* the kinds                                                           */
+ 
++/* Every kind of particle is described by a row in the table below, so tuning or adding a kind is
++ * a data change. Not every field means something for every kind (sprites ignore len, projectiles
++ * ignore the sizes...); unused fields are 0. */
+ typedef struct KindDef {
+     float life;                 /* seconds (sprites) */
+     float size0, size1;         /* sprite radius at birth / at the end */
+     float temp;                 /* initial gas temperature, K (0 = solid) */
+     float cool;                 /* 1/s: how fast the gas approaches the air temperature */
+-    float dragk;                /* 0.5 * Cd * A / m, m^2/kg: drag acceleration = dragk * rho * v^2 */
++    float dragk;                /* 0.5 * Cd * A / m, m^2/kg: drag acceleration = dragk * rho * v^2.
++                                 * (Drag force = 0.5 * rho * v^2 * Cd * A; dividing by the mass gives an
++                                 * acceleration, so one number per kind covers shape, size and mass.) */
+     float thrust;               /* rocket motor acceleration, m/s^2 */
+     float burn;                 /* rocket motor burn time, s */
+     float len;                  /* projectile line length, m */
+@@ -24,6 +46,8 @@ typedef struct KindDef {
+     float alpha;                /* peak opacity */
+ } KindDef;
+ 
++/* Colours are chosen to read well on a sand-coloured desert: dust is sand, smoke is dark grey that
++ * lightens as it thins, fire goes from yellow-white to deep red-orange as it cools. */
+ static const KindDef KD[PK_KINDS] = {
+     /* dust  */ { 3.2f, 1.5f, 6.0f,    0.0f, 0.0f, 3.6f,    0.0f, 0.0f, 0.0f, 0.0f, { 205, 178, 128 }, { 215, 192, 150 }, 0.50f },
+     /* smoke */ { 6.5f, 1.2f, 7.0f,  450.0f, 0.30f, 0.6f,   0.0f, 0.0f, 0.0f, 0.0f, {  58,  56,  54 }, {  96,  94,  92 }, 0.60f },
+@@ -34,18 +58,24 @@ static const KindDef KD[PK_KINDS] = {
+     /* rocket*/ { -1.0f, 0.0f, 0.0f,   0.0f, 0.0f, 2.3e-4f, 600.0f, 1.1f, 9.0f, 300.0f, { 205, 205, 210 }, { 205, 205, 210 }, 1.0f }
+ };
+ 
+-#define ROCKET_SPLASH_R   14.0f
+-#define ROCKET_SPLASH_DMG 450.0f
+-#define TRAIL_RATE        400.0f      /* fire particles per second along the rocket's path */
++#define ROCKET_SPLASH_R   14.0f       /* blast radius of the warhead, m */
++#define ROCKET_SPLASH_DMG 450.0f      /* damage at the very centre of the blast (falls to 0 at the radius) */
++#define TRAIL_RATE        400.0f      /* fire particles per second along the rocket's path: dense enough
++                                       * that the sprites overlap into a continuous trail at 800 m/s */
+ 
++/* Small linear-congruential random generator kept inside the system. Particles only need
++ * "looks random", not good statistics, and a private generator keeps the effects repeatable
++ * (the same seed gives the same explosion), which helps testing. Returns 0..1. */
+ static float rnd(ParticleSystem *ps)             /* 0..1 */
+ {
+     ps->rng = (ps->rng * 1664525UL + 1013904223UL) & 0xFFFFFFFFUL;
+     return (float)((ps->rng >> 8) & 0xFFFFUL) * (1.0f / 65535.0f);
+ }
+ 
+-static float srnd(ParticleSystem *ps) { return rnd(ps) * 2.0f - 1.0f; }
++static float srnd(ParticleSystem *ps) { return rnd(ps) * 2.0f - 1.0f; }     /* -1..1 */
+ 
++/* max = the most particles alive at once. This is the speed/memory guard: sprite effects simply
++ * stop spawning when the array is full instead of slowing the game down. */
+ void particles_init(ParticleSystem *ps, int max, struct ObjectList *objects)
+ {
+     da_init(&ps->a, (int)sizeof(Particle), max > 0 ? max : PARTICLE_MAX_DEFAULT);
+@@ -59,6 +89,7 @@ void particles_free(ParticleSystem *ps) { da_free(&ps->a); }
+ void particles_clear(ParticleSystem *ps) { da_clear(&ps->a); }
+ int  particles_count(const ParticleSystem *ps) { return ps->a.n; }
+ 
++/* Number of live particles of one kind (HUD / tests; a plain loop is fast enough). */
+ int particles_count_kind(const ParticleSystem *ps, int kind)
+ {
+     int i, n = 0;
+@@ -71,6 +102,10 @@ int particles_count_kind(const ParticleSystem *ps, int kind)
+ /* ------------------------------------------------------------------ */
+ /* making particles                                                    */
+ 
++/* Makes one sprite. scale multiplies its size, life_scale its lifetime. Each particle gets
++ * +-20..25 % random variation in life and size, so a cloud made of identical parts does not look
++ * like copies of one disc. Refused (and counted) when the array is full: losing a puff of smoke
++ * is better than a frame-rate drop. */
+ static int spawn_sprite(ParticleSystem *ps, int kind, Vec3 pos, Vec3 vel, float scale, float life_scale)
+ {
+     Particle *p = (Particle *)da_push(&ps->a);
+@@ -90,6 +125,8 @@ static int spawn_sprite(ParticleSystem *ps, int kind, Vec3 pos, Vec3 vel, float
+     return 1;
+ }
+ 
++/* Public entry for sprites only: a projectile needs an owner and has no life, so it must go
++ * through particles_fire_cannon / rocket. */
+ int particles_spawn(ParticleSystem *ps, int kind, Vec3 pos, Vec3 vel, float scale)
+ {
+     if (kind != PK_DUST && kind != PK_SMOKE && kind != PK_FIRE)
+@@ -97,6 +134,9 @@ int particles_spawn(ParticleSystem *ps, int kind, Vec3 pos, Vec3 vel, float scal
+     return spawn_sprite(ps, kind, pos, vel, scale, 1.0f);
+ }
+ 
++/* n puffs of dust around pos: random offset of +-scale metres, thrown up and sideways a little
++ * (on top of vel, e.g. the backwash of a wheel). Starts 0.3 m above pos so it is not born inside
++ * the ground and immediately clamped. */
+ void particles_dust(ParticleSystem *ps, Vec3 pos, Vec3 vel, float scale, int n)
+ {
+     int i;
+@@ -105,6 +145,11 @@ void particles_dust(ParticleSystem *ps, Vec3 pos, Vec3 vel, float scale, int n)
+                      v3(vel.x + srnd(ps) * 1.5f, vel.y + rnd(ps) * 1.5f, vel.z + srnd(ps) * 1.5f), scale, 1.0f);
+ }
+ 
++/* An explosion is a recipe of sprites, bigger with 'power' (1 = a rocket warhead):
++ *  - a fire ball: many fire sprites flung out in random directions, biased upwards;
++ *  - smoke: slower, larger, dark sprites that will rise on their own heat;
++ *  - if the blast is close to the ground, a ring of dust thrown out sideways.
++ * The sprites then behave by themselves (buoyancy, drag, fading): no animation is scripted. */
+ void particles_explosion(ParticleSystem *ps, Vec3 pos, float power)
+ {
+     int i, nf = (int)(12.0f * power) + 4, ns = (int)(9.0f * power) + 3, nd = (int)(8.0f * power) + 2;
+@@ -131,7 +176,10 @@ void particles_explosion(ParticleSystem *ps, Vec3 pos, float power)
+     }
+ }
+ 
+-/* a projectile: if the array is full it takes the place of the sprite that has the least life left */
++/* Makes a projectile. A projectile must NEVER be lost (a missing rocket would be a gameplay bug,
++ * a missing puff of smoke would not), so when the array is full it takes the place of the sprite
++ * that has the least life left, i.e. the one about to vanish anyway. Only if the array were full of
++ * projectiles would the shot be refused. */
+ static int spawn_projectile(ParticleSystem *ps, int kind, Vec3 pos, Vec3 vel, int owner)
+ {
+     Particle *p = (Particle *)da_push(&ps->a);
+@@ -161,11 +209,15 @@ static int spawn_projectile(ParticleSystem *ps, int kind, Vec3 pos, Vec3 vel, in
+     return 1;
+ }
+ 
++/* vel is the full world velocity at launch (muzzle velocity plus the shooter's own velocity).
++ * owner is the object id of the shooter: its own rounds cannot hit it. */
+ int particles_fire_cannon(ParticleSystem *ps, Vec3 pos, Vec3 vel, int owner)
+ {
+     return spawn_projectile(ps, PK_CANNON, pos, vel, owner);
+ }
+ 
++/* Same as the cannon, but the rocket starts its motor (burn time from the kind table) and, while it
++ * burns, leaves the fire trail: see step_projectile(). */
+ int particles_fire_rocket(ParticleSystem *ps, Vec3 pos, Vec3 vel, int owner)
+ {
+     return spawn_projectile(ps, PK_ROCKET, pos, vel, owner);
+@@ -174,6 +226,12 @@ int particles_fire_rocket(ParticleSystem *ps, Vec3 pos, Vec3 vel, int owner)
+ /* ------------------------------------------------------------------ */
+ /* physics                                                             */
+ 
++/* What a projectile does when it hits something: damage, and an effect that fits. The effect is
++ * placed 0.3 m out along the surface normal so it starts outside the surface that was hit.
++ *  - cannon round: 25 damage to an object, a spark (small short fire sprite), dust on the ground
++ *    or a puff of smoke on an object;
++ *  - rocket: 300 damage direct hit plus blast damage to everything near (objects_splash), a full
++ *    explosion, and six lumps of dirt thrown out along the normal. */
+ static void impact(ParticleSystem *ps, const Particle *pr, const WorldHit *h)
+ {
+     Vec3 at = v3_add(h->point, v3_scale(h->normal, 0.3f)), v;
+@@ -204,6 +262,20 @@ static void impact(ParticleSystem *ps, const Particle *pr, const WorldHit *h)
+     }
+ }
+ 
++/* One physics step of a dust / smoke / fire sprite.
++ *
++ * Forces, in order:
++ *  1. Gravity, or for a hot gas BUOYANCY instead: a parcel of gas at temperature Tp inside air at
++ *     Ta has density ratio Ta/Tp (same pressure), so the net acceleration is g * (Tp/Ta - 1) upwards.
++ *     That is positive while the gas is hotter than the air (smoke rises) and shrinks to 0 as the
++ *     gas cools towards the air temperature, which makes plumes slow down and spread at height.
++ *  2. Drag against the AIR (velocity relative to the wind): a = -dragk * rho * |v| * v. Light, large
++ *     things (dust, smoke) have a high dragk and stop moving quickly.
++ *     The drag is applied "implicitly": v_new = v / (1 + k), with k = dragk * rho * |v| * dt. The
++ *     simple explicit way (v -= k * v) overshoots and flips the velocity if k > 1, i.e. if the step
++ *     or the drag is large; the implicit form is stable for ANY step and any drag.
++ * Then the ground: a sprite never goes below the terrain (+0.2 m); it loses its downward speed and
++ * some sliding speed, so dust settles and rolls a little instead of sinking through the map. */
+ static void step_sprite(ParticleSystem *ps, Particle *p, float dt)
+ {
+     float rho, ta, k, speed, gh;
+@@ -232,7 +304,19 @@ static void step_sprite(ParticleSystem *ps, Particle *p, float dt)
+     }
+ }
+ 
+-/* returns 1 if the projectile is gone */
++/* One physics step of a projectile; returns 1 if it is gone (hit something or left the world).
++ *
++ * Rocket: while the motor burns it adds 'thrust' (600 m/s^2) along the current flight direction
++ * for 1.1 s, then it coasts and drops like a stone with drag. A cannon round just flies.
++ * Gravity and implicit drag are as in step_sprite (a round has a small dragk so it keeps its speed;
++ * its drag grows with the SQUARE of the speed, so it loses speed fastest right after it leaves the
++ * barrel, as real shells do).
++ *
++ * The hit test uses the whole path of this step (p0 -> p1), never only the end point: at 800 m/s a
++ * step is 13 m long, longer than a truck. If something is hit, the projectile is removed here and
++ * impact() makes the effect; the rest of the path is not flown.
++ * The rocket's fire trail is spawned along the path, spaced evenly, so it is continuous at any speed
++ * and not a row of dots at the end positions only. */
+ static int step_projectile(ParticleSystem *ps, Particle *p, float dt)
+ {
+     const KindDef *kd = &KD[p->kind];
+@@ -277,6 +361,16 @@ static int step_projectile(ParticleSystem *ps, Particle *p, float dt)
+     return 0;
+ }
+ 
++/* Advances every particle by one fixed step.
++ *
++ * Two details matter here:
++ *  - The loop runs BACKWARDS so that removing a dead particle (swap with the last one) never
++ *    skips an element: the one swapped in came from the end, which has either been processed
++ *    already or was spawned during this very step (and then simply waits for the next step).
++ *  - Particles are updated on a COPY (tmp). Updating can spawn new particles (a trail, an impact
++ *    effect), which may reallocate the array and invalidate pointers into it; the copy stays valid,
++ *    and it is written back by index afterwards. New particles are appended at the end, so they are
++ *    first updated in the NEXT step, which is what we want (age 0 on their first drawn frame). */
+ void particles_update(ParticleSystem *ps, float dt)
+ {
+     int i;
+@@ -308,10 +402,17 @@ void particles_update(ParticleSystem *ps, float dt)
+ 
+ #ifndef TERRAIN_NO_GL
+ 
++/* Sprites are drawn as discs made of triangles: the centre vertex has the particle's alpha and the
++ * rim vertices have alpha 0, so with smooth shading the disc fades from the middle to nothing and
++ * looks like a soft ball without needing a texture (textures are slow on software renderers such
++ * as AROS). The number of sides depends on how big the sprite is on screen (4 for a speck, 8 for a
++ * big cloud), so small sprites cost almost nothing. The unit-circle points are computed once. */
+ static float g_cs[3][9][2];          /* unit circle points for 4, 6 and 8 sides */
+ static int g_cs_ready = 0;
+ static const int SIDES[3] = { 4, 6, 8 };
+ 
++/* Fills the circle table once: for each of the 4, 6 and 8 sided discs the points lie at angles
++ * 360 * i / sides + 22.5 degrees (0.3927 rad); the last point repeats the first to close the disc. */
+ static void cs_init(void)
+ {
+     int s, i;
+@@ -324,6 +425,10 @@ static void cs_init(void)
+     g_cs_ready = 1;
+ }
+ 
++/* Draws all sprites of one kind (called once per kind to control the order: see particles_draw).
++ * Each sprite faces the camera: its disc is built from the camera's right and up vectors, which is
++ * the simplest "billboard". 'focal' converts a size in metres to pixels at a distance, to choose the
++ * level of detail and to skip sprites smaller than a pixel. */
+ static void draw_sprites(const ParticleSystem *ps, int kind, const TerrainView *v, float max_dist, float focal)
+ {
+     const KindDef *kd = &KD[kind];
+@@ -336,8 +441,8 @@ static void draw_sprites(const ParticleSystem *ps, int kind, const TerrainView *
+         if (p->kind != kind)
+             continue;
+         d = v3_sub(p->pos, v->eye);
+-        z = v3_dot(d, v->fwd);
+-        u = p->age / p->life;
++        z = v3_dot(d, v->fwd);                           /* distance along the view direction */
++        u = p->age / p->life;                            /* 0 = just born, 1 = about to die */
+         r = p->size0 + (p->size1 - p->size0) * u;
+         if (z < -r || z > max_dist)
+             continue;
+@@ -346,7 +451,7 @@ static void draw_sprites(const ParticleSystem *ps, int kind, const TerrainView *
+         if (px < 0.6f)
+             continue;
+         s = px < 4.0f ? 0 : (px < 14.0f ? 1 : 2);
+-        f = u * 8.0f; if (f > 1.0f) f = 1.0f;            /* quick fade in, then fade out */
++        f = u * 8.0f; if (f > 1.0f) f = 1.0f;            /* quick fade in (first 12 % of the life), then fade out */
+         al = kd->alpha * f * (1.0f - u);
+         if (al < 0.02f)
+             continue;
+@@ -369,6 +474,18 @@ static void draw_sprites(const ParticleSystem *ps, int kind, const TerrainView *
+     }
+ }
+ 
++/* Draws the whole particle system. Call after the opaque scene (terrain, objects, aircraft).
++ *
++ * Order matters:
++ *  1. Projectiles first: opaque GL_LINES that write the depth buffer, so terrain and buildings hide
++ *     them correctly. The line runs from the particle's position back along its velocity, so it
++ *     "trails" behind the head (3 m yellow for a cannon round, 9 m grey for a rocket).
++ *  2. Sprites last, with blending on and depth WRITES off (depth testing stays on, so they are still
++ *     hidden by anything in front). Without depth writes, overlapping transparent discs blend with
++ *     each other instead of cutting holes in one another. They are not sorted by distance (too
++ *     expensive for 4000 particles); the fixed order dust -> smoke -> fire puts bright fire on top of
++ *     the dark smoke, which is right for explosions and hides most sorting errors.
++ * Lighting and culling are switched off for particles and restored afterwards. */
+ void particles_draw(const ParticleSystem *ps, const TerrainView *v, float max_dist)
+ {
+     int i, kind;
+diff --git a/src/plat.c b/src/plat.c
+index 9511900..57da0a7 100644
+--- a/src/plat.c
++++ b/src/plat.c
+@@ -1,10 +1,23 @@
++/* plat.c - the platform layer: window, OpenGL context, keyboard, joystick, time.
++ *
++ * This is the only file that talks to SDL's window and input functions; everything else in the game sees
++ * only the small interface in plat.h (a KeyId enum and an Input struct). A port to another system or
++ * another library therefore has one file to rewrite. (Meshes, textures and drawing calls still use
++ * OpenGL through glh.h; this file only creates the context they draw into.) */
+ #include "glh.h"
+ #include "plat.h"
+ 
+ static SDL_Window *g_win = NULL;
+ static SDL_GLContext g_ctx = NULL;
+-static SDL_Joystick *g_joy = NULL;
+-
++static SDL_Joystick *g_joy = NULL;       /* the first joystick, if any (NULL = keyboard only) */
++
++/* Starts SDL and opens a window with an OpenGL context. Returns 1 on success.
++ * Depth buffer: the window is first requested with a 24-bit depth buffer and 8-bit stencil; if the
++ * system cannot provide that (software GL drivers often cannot), it falls back to 24/0 and then 16/0,
++ * instead of failing. A depth buffer with less precision still works, just with more z-fighting.
++ * Fullscreen uses SDL_WINDOW_FULLSCREEN (a real video mode switch to w x h, not "desktop" fullscreen),
++ * so a low resolution really renders at that size, which matters for software rendering speed. The
++ * first joystick found is opened. */
+ int plat_init(const char *title, int w, int h, int fullscreen)
+ {
+     /* depth/stencil fallbacks: ask for the best, accept less */
+@@ -54,6 +67,7 @@ int plat_init(const char *title, int w, int h, int fullscreen)
+     return 1;
+ }
+ 
++/* Closes the joystick, context and window and quits SDL. Safe to call more than once. */
+ void plat_shutdown(void)
+ {
+     if (g_joy) SDL_JoystickClose(g_joy);
+@@ -65,6 +79,8 @@ void plat_shutdown(void)
+     SDL_Quit();
+ }
+ 
++/* Maps an SDL scancode (the PHYSICAL key position, independent of the keyboard layout, so WASD stay
++ * in place on an AZERTY keyboard) to the game's KeyId. -1 = a key the game does not use. */
+ static int key_from_scancode(int sc)
+ {
+     switch (sc) {
+@@ -113,6 +129,12 @@ static int key_from_scancode(int sc)
+     }
+ }
+ 
++/* Collects all pending events and updates 'in'. Two kinds of key state are kept:
++ *   down[k]    - the key is held right now (continuous controls: throttle, brake, firing);
++ *   pressed[k] - the key went down since the previous call (one-shot actions: gear, flaps, camera).
++ *                It is cleared at the start of every call and ignores the keyboard auto-repeat.
++ * The same pair exists for joystick buttons. Joystick axes are scaled to -1..1; axes the stick does
++ * not have read 0. 'resized' tells the caller to re-read the window size. */
+ void plat_poll(Input *in)
+ {
+     SDL_Event e;
+@@ -170,17 +192,22 @@ void plat_poll(Input *in)
+     }
+ }
+ 
++/* Reports an unrecoverable error: log line plus a message box (a console window is not always visible,
++ * e.g. when started from an icon). The caller cleans up and exits afterwards. */
+ void plat_fatal(const char *message)
+ {
+     SDL_Log("FATAL: %s", message);
+     SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "JetSim - fatal error", message, g_win);
+ }
+ 
++/* Shows the finished frame (double-buffer swap). */
+ void plat_swap(void)
+ {
+     SDL_GL_SwapWindow(g_win);
+ }
+ 
++/* Asks the driver to wait for the monitor refresh. Not every driver honours it (AROS may not), so the
++ * real state is read back and returned; main.c has its own frame cap that does not depend on it. */
+ int plat_set_vsync(int on)
+ {
+     if (SDL_GL_SetSwapInterval(on ? 1 : 0) != 0)
+@@ -188,11 +215,13 @@ int plat_set_vsync(int on)
+     return SDL_GL_GetSwapInterval() != 0;
+ }
+ 
++/* Current window size in pixels (the user can resize it); the viewport and the projection follow it. */
+ void plat_size(int *w, int *h)
+ {
+     SDL_GetWindowSize(g_win, w, h);
+ }
+ 
++/* Reports the buffers the window really got (for the F1 report and the debug log). */
+ void plat_gl_bits(int *depth, int *stencil, int *dbuf)
+ {
+     *depth = 0; *stencil = 0; *dbuf = 0;
+@@ -201,11 +230,13 @@ void plat_gl_bits(int *depth, int *stencil, int *dbuf)
+     SDL_GL_GetAttribute(SDL_GL_DOUBLEBUFFER, dbuf);
+ }
+ 
++/* Milliseconds since SDL started (the game's clock for the fixed-step simulation). */
+ unsigned long plat_ticks(void)
+ {
+     return (unsigned long)SDL_GetTicks();
+ }
+ 
++/* Sleeps for the frame cap, so the game does not use a whole CPU core for nothing. */
+ void plat_delay(unsigned long ms)
+ {
+     SDL_Delay((Uint32)ms);
+diff --git a/src/plat.h b/src/plat.h
+index 0fcb1cd..ff83044 100644
+--- a/src/plat.h
++++ b/src/plat.h
+@@ -3,6 +3,8 @@
+ #ifndef PLAT_H
+ #define PLAT_H
+ 
++/* The keys the game uses. They are abstract ids: plat.c maps the real keys to them, so game code never
++ * includes SDL. To use another key, add an id here and a line in key_from_scancode() in plat.c. */
+ typedef enum KeyId {
+     KEY_ESC,
+     KEY_SPACE,
+@@ -37,6 +39,8 @@ typedef enum KeyId {
+ #define JOY_MAX_AXES    6
+ #define JOY_MAX_BUTTONS 12
+ 
++/* Input state, filled by plat_poll() once per frame. "down" = held now, "pressed" = went down since the
++ * last poll (see plat.c). Joystick axes are -1..1; buttons are numbered from 0. */
+ typedef struct Input {
+     int quit;
+     int resized;
+diff --git a/src/terrain.c b/src/terrain.c
+index 630c727..f63d33d 100644
+--- a/src/terrain.c
++++ b/src/terrain.c
+@@ -1,3 +1,22 @@
++/* terrain.c - the ground: a seeded heightmap, its files, and a quadtree level-of-detail mesh.
++ *
++ * The module has five jobs, in this order in the file:
++ *  1. GENERATE a map from a seed with layered value noise (gen_height). The same seed always gives the
++ *     same map, so a map can be re-created instead of shipped.
++ *  2. STORE it as 4096 x 4096 16-bit samples, and build a "pyramid" (per quadtree block: lowest and
++ *     highest sample and a geometric error) that the level of detail needs.
++ *  3. SAVE / LOAD it (the simple JSMP binary file) and export a greyscale BMP.
++ *  4. ANSWER height questions for the physics (terrain_height). These always read the full-resolution
++ *     samples, never the simplified mesh on screen, so physics does not depend on the camera.
++ *  5. CHOOSE and BUILD the triangles to draw each frame: a quadtree of 4x4-cell blocks (32 triangles
++ *     each) is split where the ground would look wrong at the current distance, until a pixel-error
++ *     threshold is satisfied; a slow controller then moves that threshold so the triangle count stays
++ *     near the target of the chosen detail level.
++ *
++ * Why a LOD at all: the map is 409.6 km square; drawing it at full resolution would mean 33 million
++ * triangles. The target is 2000-5000 on screen, which a software renderer (AROS) can manage.
++ * The terrain is drawn from plain arrays (pos / normal / colour per triangle) with vertex arrays, with
++ * no textures: the colour of each triangle is computed from the ground itself (tri_colour). */
+ #include <stdio.h>
+ #include <stdlib.h>
+ #include <string.h>
+@@ -10,19 +29,24 @@
+ typedef unsigned char  U8;
+ typedef unsigned short U16;
+ 
+-#define M32 0xFFFFFFFFUL
+-#define HALFN (TERRAIN_N / 2)
++#define M32 0xFFFFFFFFUL                /* the hash works in 32 bits, also where unsigned long has 64:
++                                         * masking keeps the generated map identical on every platform */
++#define HALFN (TERRAIN_N / 2)           /* sample index of the middle of the map (world x = z = 0) */
+ #define KEEP_FACTOR 1.43f               /* 1 / 0.7: hysteresis for blocks split last frame */
+ 
++/* One block of the quadtree for the CURRENT frame (the pool of nodes is rebuilt every frame).
++ * A block at 'level' covers 4 * 2^level cells; bx, bz are its block coordinates at that level. */
+ typedef struct TerrainNode {
+     int   first;                 /* index of the first of 4 children, -1 = leaf */
+     short level, bx, bz;
+-    U8    vis, mark;
++    U8    vis, mark;             /* vis: inside the view and the range; mark: temporary flag while splitting */
+     float key;                   /* screen-space error in pixels */
+ } TerrainNode;
+ 
+-static const Terrain *g_cur = NULL;
++static const Terrain *g_cur = NULL;     /* the terrain the physics reads (terrain_make_current) */
+ 
++/* Quality tables, one entry per detail level LOW, MED, HIGH, MAX. The pixel limits are the starting
++ * point of the controller in terrain_select(); the triangle targets are what it steers towards. */
+ static const char *DETAIL_NAME[TERRAIN_DETAILS] = { "LOW", "MED", "HIGH", "MAX" };
+ static const int   DETAIL_TRIS[TERRAIN_DETAILS] = { 2000, 3000, 4000, 5000 };      /* soft targets */
+ static const int   DETAIL_LIMIT[TERRAIN_DETAILS] = { 4000, 6000, 8000, TERRAIN_MAX_TRIS };
+@@ -36,6 +60,8 @@ static const float RANGE_DIST[TERRAIN_RANGES] = { 16000.0f, 32000.0f, 64000.0f,
+ /* ------------------------------------------------------------------ */
+ /* noise                                                               */
+ 
++/* Integer hash of a lattice point and the seed (multiply / xor-shift mixing). Returns 32 random-looking
++ * bits: the same inputs always give the same output, which is what makes a map reproducible. */
+ static unsigned long hash2(long x, long y, unsigned long seed)
+ {
+     unsigned long h = ((unsigned long)x * 374761393UL) & M32;
+@@ -47,12 +73,17 @@ static unsigned long hash2(long x, long y, unsigned long seed)
+     return h & M32;
+ }
+ 
++/* Pseudo-random value 0..1 at an integer lattice point (16 bits of the hash). */
+ static float lattice(long x, long y, unsigned long seed)
+ {
+     return (float)(hash2(x, y, seed) & 0xFFFFUL) * (1.0f / 65535.0f);
+ }
+ 
+-/* smooth value noise, 0..1, any sign of x, y */
++/* Smooth value noise, 0..1, for any sign of x, y: the four lattice values around the point are blended
++ * with a smoothstep (3t^2 - 2t^3), so the result is continuous with no visible grid. The floor must be
++ * a true floor: a plain (long) cast rounds towards zero, which is wrong for negative coordinates;
++ * the earlier noise was only valid for positive ones and produced 2500 m cliffs on the larger maps
++ * (fixed in patch 31). */
+ static float vnoise(float x, float y, unsigned long seed)
+ {
+     long xi = (long)x, yi = (long)y;
+@@ -70,6 +101,9 @@ static float vnoise(float x, float y, unsigned long seed)
+     return (a + (b - a) * fx) + ((c + (d - c) * fx) - (a + (b - a) * fx)) * fy;
+ }
+ 
++/* Fractal noise: 'oct' octaves of vnoise, each at twice the frequency and half the amplitude of the
++ * one before, divided by the total amplitude so the result stays in 0..1. Low octaves make the broad
++ * shape, high octaves the fine detail. Each octave is shifted and re-seeded so they do not line up. */
+ static float fbm(float x, float y, int oct, unsigned long seed)
+ {
+     float sum = 0.0f, amp = 1.0f, tot = 0.0f;
+@@ -84,6 +118,17 @@ static float fbm(float x, float y, int oct, unsigned long seed)
+     return sum / tot;
+ }
+ 
++/* Height in metres at world x, z, from the seed; the map generator calls it for every sample.
++ * Layers, from big to small (each noise has its own wavelength in metres and its own seed offset):
++ *   hills   : a 16 km mask picks where hills exist (smoothstep of the noise), a 5 km noise varies
++ *             their height (a few hundred metres); most of the map is flat desert with hills, as asked;
++ *   rolling : gentle 30 m swells (3 km);
++ *   mount   : mountain ranges only where a 30 km mask is high; "ridged" noise (r = 1 - |2n - 1| makes
++ *             sharp crests, cubed to make narrow peaks) up to about 2500 m;
++ *   dunes   : +-7 m ripples (500 x 900 m) for the sandy look.
++ * Finally the whole sum is multiplied by 'flat', which is 0 within 500 m of the runway strip and rises
++ * smoothly to 1 at 5 km, so the airfield is dead flat at height 0 and the land grows out of it. The sample
++ * coordinates are shifted by 70000 m before the noise (only moves the pattern). */
+ static float gen_height(float x, float z, unsigned long seed)
+ {
+     float px = x + 70000.0f, pz = z + 70000.0f;
+@@ -114,6 +159,8 @@ static float gen_height(float x, float z, unsigned long seed)
+ /* ------------------------------------------------------------------ */
+ /* map storage, pyramid                                                */
+ 
++/* Raw sample at integer indices, clamped to the map: outside the map the edge height continues, so
++ * neighbour lookups at the border need no special cases. */
+ static int hget(const Terrain *t, long x, long z)
+ {
+     if (x < 0) x = 0;
+@@ -125,6 +172,9 @@ static int hget(const Terrain *t, long x, long z)
+ 
+ static int iabs(int a) { return a < 0 ? -a : a; }
+ 
++/* The "pyramid" holds, for every block of every quadtree level, the lowest and highest sample
++ * (hmin / hmax: they give the block a 3D box for the view test) and a geometric error (err). Level 0
++ * has 1024 x 1024 blocks of 4x4 cells, level 10 has one block for the whole map. */
+ static void pyramid_free(Terrain *t)
+ {
+     int l;
+@@ -134,6 +184,14 @@ static void pyramid_free(Terrain *t)
+     }
+ }
+ 
++/* Builds the pyramid once after the map exists. Level 0: min and max over the 5x5 samples of each block
++ * (a block of 4x4 cells has 5x5 corner samples, neighbours share their edge samples). Higher levels:
++ * min / max / error of the four children, plus the error made by using a coarse block instead of its
++ * children: for every coarse cell (stride s samples) the real height of its centre and of the middle of
++ * its four edges is compared with the height the coarse triangles give there (the average of the two
++ * corners the coarse edge or the chosen diagonal passes through); the largest difference, in sample
++ * units, is the block's error. The diagonal choice mirrors emit_leaf (checkerboard). The error only
++ * ever grows going up (max with the children), so a coarse block is never judged better than its parts. */
+ static int pyramid_build(Terrain *t)
+ {
+     int l, bx, bz, n, i, j, k, m;
+@@ -211,6 +269,8 @@ static int pyramid_build(Terrain *t)
+     return 1;
+ }
+ 
++/* Allocates the per-frame working memory once: the node pool, the heap, the triangle arrays (the 'cap'
++ * leaves room for one block past the hard limit) and the two split-memory hash tables. */
+ static int work_alloc(Terrain *t)
+ {
+     int cap = TERRAIN_MAX_TRIS + TERRAIN_NODE_TRIS;
+@@ -225,6 +285,7 @@ static int work_alloc(Terrain *t)
+     return t->pool && t->heap && t->pos && t->nrm && t->col && t->leaf && t->seen && t->seen_prev;
+ }
+ 
++/* Frees everything and clears the struct, so freeing twice is harmless. */
+ void terrain_free(Terrain *t)
+ {
+     if (g_cur == t) g_cur = NULL;
+@@ -234,6 +295,9 @@ void terrain_free(Terrain *t)
+     memset(t, 0, sizeof(*t));
+ }
+ 
++/* Common start of terrain_generate and terrain_load: allocates the sample array and working memory
++ * and sets the defaults (detail MAX, range VERY FAR, controller scale 1). scale converts a 16-bit
++ * sample (0..65535) to metres (0..TERRAIN_MAX_H). */
+ static int terrain_init_common(Terrain *t, unsigned long seed)
+ {
+     memset(t, 0, sizeof(*t));
+@@ -250,6 +314,8 @@ static int terrain_init_common(Terrain *t, unsigned long seed)
+     return 1;
+ }
+ 
++/* Creates the whole map from the seed (a few seconds on a PC: 16.7 million samples of noise), then the
++ * pyramid. Heights are rounded to the nearest 16-bit sample. Returns 1 on success. */
+ int terrain_generate(Terrain *t, unsigned long seed)
+ {
+     int ix, iz;
+@@ -268,19 +334,26 @@ int terrain_generate(Terrain *t, unsigned long seed)
+ /* ------------------------------------------------------------------ */
+ /* files                                                               */
+ 
++/* Little-endian 32-bit read / write, byte by byte, so the files are identical whatever the CPU's byte
++ * order or the size of unsigned long. */
+ static void put32(U8 *p, unsigned long v)
+ {
+     p[0] = (U8)(v & 255UL); p[1] = (U8)((v >> 8) & 255UL);
+     p[2] = (U8)((v >> 16) & 255UL); p[3] = (U8)((v >> 24) & 255UL);
+ }
++/* Reads a little-endian 32-bit value from the map file header. Assembling it byte by byte gives the
++ * same result on every machine, whatever its endianness or alignment rules. */
+ static unsigned long get32(const U8 *p)
+ {
+     return (unsigned long)p[0] | ((unsigned long)p[1] << 8) | ((unsigned long)p[2] << 16)
+          | ((unsigned long)p[3] << 24);
+ }
+ 
+-/* "JSMP", version 1, width, height, cell (mm), max height (mm), seed, reserved: 32 bytes,
+- * then width*height little-endian 16-bit heights, row after row (z increasing). */
++/* Saves the map in the JSMP format:
++ *   32-byte header: "JSMP", version 1, width, height, cell size in millimetres, maximum height in
++ *   millimetres, seed, 8 reserved bytes (all 32-bit little-endian), then width*height little-endian
++ *   16-bit heights, row after row (z increasing). One row is written at a time to keep memory low.
++ * The pyramid is not stored: it is rebuilt on load in a fraction of a second. */
+ int terrain_save(const Terrain *t, const char *path)
+ {
+     FILE *f;
+@@ -313,6 +386,9 @@ int terrain_save(const Terrain *t, const char *path)
+     return ok;
+ }
+ 
++/* Loads a JSMP file. The header must match this build exactly (size, cell size, maximum height):
++ * a map made for another size or scale is refused instead of being drawn wrongly, which is why old
++ * 25 m / 50 m map files stop loading. Returns 1 on success; t is left empty on failure. */
+ int terrain_load(Terrain *t, const char *path)
+ {
+     FILE *f = fopen(path, "rb");
+@@ -346,6 +422,10 @@ int terrain_load(Terrain *t, const char *path)
+     return 1;
+ }
+ 
++/* Writes an 8-bit greyscale bitmap of the map (the top 8 bits of each height, so white = 2500 m) for
++ * looking at the map in any image viewer. A BMP stores rows bottom-up and each pixel is a palette
++ * index; the palette is a plain grey ramp. 4096 is a multiple of 4, so no row padding is needed.
++ * The first image row is z = 0 (north), because the rows are written from the last z to the first. */
+ int terrain_save_bmp(const Terrain *t, const char *path)
+ {
+     FILE *f;
+@@ -385,8 +465,13 @@ int terrain_save_bmp(const Terrain *t, const char *path)
+ /* ------------------------------------------------------------------ */
+ /* ground height for the physics                                       */
+ 
++/* Tells terrain_height() which map to read (the game has one; the tests may have several). */
+ void terrain_make_current(const Terrain *t) { g_cur = t; }
+ 
++/* Height in metres at world x, z: bilinear-style interpolation inside the cell, done on the SAME
++ * triangles the mesh uses at level 0 (the diagonal alternates in a checkerboard, so is tested with
++ * (ix + iz) & 1). A plane through three corners instead of a bilinear patch means an aircraft wheel and
++ * a drawn full-detail triangle agree exactly. Outside the map the position is clamped to the edge. */
+ static float height_at(const Terrain *t, float x, float z)
+ {
+     float u, v, fx, fz, h00, h10, h01, h11;
+@@ -412,6 +497,7 @@ static float height_at(const Terrain *t, float x, float z)
+     return (h11 + (h01 - h11) * (1.0f - fx) + (h10 - h11) * (1.0f - fz)) * t->scale;
+ }
+ 
++/* The function the rest of the game calls (through world_ground_height). */
+ float terrain_height(float x, float z)
+ {
+     return height_at(g_cur, x, z);
+@@ -420,6 +506,8 @@ float terrain_height(float x, float z)
+ /* ------------------------------------------------------------------ */
+ /* quality                                                             */
+ 
++/* Setters and name / number lookups for the four detail levels and ranges (indices are clamped, so a
++ * bad index can never read outside the tables). */
+ void terrain_set_detail(Terrain *t, int d)
+ {
+     int nd = (int)m_clampf((float)d, 0.0f, (float)(TERRAIN_DETAILS - 1));
+@@ -438,7 +526,8 @@ float terrain_range_dist(int r) { return RANGE_DIST[(int)m_clampf((float)r, 0.0f
+ /* ------------------------------------------------------------------ */
+ /* quadtree selection                                                  */
+ 
+-/* box: minx, maxx, miny, maxy, minz, maxz (metres) */
++/* World-space bounding box of a block, from its position and the stored lowest / highest sample.
++ * box: minx, maxx, miny, maxy, minz, maxz (metres) */
+ static void node_box(const Terrain *t, int level, int bx, int bz, float *b)
+ {
+     long span = (long)TERRAIN_BLOCK << level;
+@@ -451,6 +540,8 @@ static void node_box(const Terrain *t, int level, int bx, int bz, float *b)
+     b[5] = (float)((long)(bz + 1) * span - HALFN) * TERRAIN_CELL;
+ }
+ 
++/* Distance from a point to the interval [lo, hi] on one axis (0 if inside); combined over the three
++ * axes it is the distance from the eye to the nearest point of the box. */
+ static float axis_dist(float lo, float hi, float p)
+ {
+     if (p < lo) return lo - p;
+@@ -458,7 +549,15 @@ static float axis_dist(float lo, float hi, float p)
+     return 0.0f;
+ }
+ 
+-/* visible? and the pixel error of the block; both from the view */
++/* Decides whether a block matters this frame, and how much it would hurt to draw it coarsely.
++ * Returns 0 (skip it) when the box is farther than the view range, or entirely outside the view
++ * pyramid (tested with a sphere around the box against the four side planes, using a field of view 8 %
++ * wider than the real one so blocks do not pop at the screen edge). When the eye is inside the box the
++ * view test is skipped, because the box is then certainly visible.
++ * *key is the block's error in PIXELS: the geometric error from the pyramid (in metres) times the
++ * focal length in pixels divided by the distance to the box, the usual "screen-space error" of
++ * terrain LOD. 4 % of the cell width is added so that flat ground near the eye is not left as one huge
++ * triangle, and the distance is never taken below 5 m so the key stays finite. */
+ static int node_eval(const Terrain *t, const TerrainView *v, int level, int bx, int bz, float *key)
+ {
+     float b[6], dx, dy, dz, d, cx, cy, cz, r, zc, xr, yu, th, tv, sh, sv, e, cellw;
+@@ -497,11 +596,16 @@ static int node_eval(const Terrain *t, const TerrainView *v, int level, int bx,
+     return 1;
+ }
+ 
++/* Unique non-zero number for a block (level, bx, bz packed into one integer); 0 is reserved for
++ * "empty slot" in the hash tables below. bx and bz fit in 12 bits (at most 1024 blocks per side). */
+ static unsigned long node_id(int level, int bx, int bz)
+ {
+     return ((unsigned long)level << 24) | ((unsigned long)bz << 12) | (unsigned long)bx | 0x10000000UL;
+ }
+ 
++/* "Split memory": a small open-addressing hash table (linear probing) holding the ids of the blocks
++ * that were split. Two tables alternate: 'seen' is filled during this frame, 'seen_prev' is last
++ * frame's, which biased_key() consults. */
+ static int seen_has(const unsigned long *tab, unsigned long id)
+ {
+     unsigned long i = (id * 2654435761UL) & (TERRAIN_SEEN - 1);
+@@ -512,6 +616,8 @@ static int seen_has(const unsigned long *tab, unsigned long id)
+     return 0;
+ }
+ 
++/* Inserts an id into the set (open addressing, linear probing, multiplicative hash). The table is a
++ * power of two in size and is cleared every frame, so lookups stay O(1) and nothing is ever deleted. */
+ static void seen_add(unsigned long *tab, unsigned long id)
+ {
+     unsigned long i = (id * 2654435761UL) & (TERRAIN_SEEN - 1);
+@@ -519,12 +625,16 @@ static void seen_add(unsigned long *tab, unsigned long id)
+     tab[i] = id;
+ }
+ 
+-/* a block that was split last frame is allowed to be worse than the threshold by 30% before it merges */
++/* Hysteresis: a block that was split last frame has its error multiplied by 1.43 (= 1 / 0.7), i.e. it
++ * stays split until its error falls to 70 % of the threshold. Without it, a block whose error sits
++ * right at the threshold would split and merge on alternate frames, which shows as flickering. */
+ static float biased_key(const Terrain *t, int level, int bx, int bz, float key)
+ {
+     return seen_has(t->seen_prev, node_id(level, bx, bz)) ? key * KEEP_FACTOR : key;
+ }
+ 
++/* Binary max-heap of node ids ordered by key, so the block with the biggest error is always split
++ * first: when the triangle budget ends the splitting, the worst-looking blocks have been fixed. */
+ static void heap_push(Terrain *t, int id)
+ {
+     int i = t->nheap++, p;
+@@ -537,6 +647,8 @@ static void heap_push(Terrain *t, int id)
+     t->heap[i] = id;
+ }
+ 
++/* Removes and returns the node with the largest key: take the root, move the last element to the
++ * root and sift it down towards the larger child. */
+ static int heap_pop(Terrain *t)
+ {
+     int top = t->heap[0], last, i = 0, c;
+@@ -551,7 +663,9 @@ static int heap_pop(Terrain *t)
+     return top;
+ }
+ 
+-/* deepest existing node that covers block (bx,bz) of 'level', or a coarser leaf */
++/* Finds the node for block (bx, bz) of 'level' by walking down from the root, using the bits of the
++ * block coordinates to pick the child at each step. If the tree is not that deep there (the area is
++ * drawn coarser), the coarser leaf that covers it is returned. */
+ static int find_node(const Terrain *t, int level, int bx, int bz)
+ {
+     int id = 0, sh;
+@@ -562,7 +676,8 @@ static int find_node(const Terrain *t, int level, int bx, int bz)
+     return id;
+ }
+ 
+-/* neighbour in direction d (0 = -x, 1 = +x, 2 = -z, 3 = +z) or -1 outside the map */
++/* Neighbour block in direction d (0 = -x, 1 = +x, 2 = -z, 3 = +z) as found by find_node, or -1 at the
++ * edge of the map. */
+ static int find_neighbour(const Terrain *t, const TerrainNode *n, int d)
+ {
+     int bx = n->bx + (d == 1) - (d == 0), bz = n->bz + (d == 3) - (d == 2);
+@@ -572,6 +687,10 @@ static int find_neighbour(const Terrain *t, const TerrainNode *n, int d)
+ 
+ #define MAXTODO 48
+ 
++/* Splitting a block next to a block that is COARSER by one level would leave a two-level difference
++ * and open a crack between them, so the coarse neighbour must be split as well (and, in turn, its own
++ * coarse neighbours). collect() gathers that chain into 'todo' (marking nodes so none is added twice).
++ * Returns 0 if the chain is longer than MAXTODO, in which case the split is not done at all. */
+ static int collect(Terrain *t, int id, int *todo, int *n)
+ {
+     TerrainNode *nd = &t->pool[id];
+@@ -589,6 +708,7 @@ static int collect(Terrain *t, int id, int *todo, int *n)
+     return 1;
+ }
+ 
++/* How many of the four children of a node are visible: the triangle cost of splitting it. */
+ static int child_count_vis(const Terrain *t, const TerrainView *v, const TerrainNode *nd)
+ {
+     int q, c = 0;
+@@ -598,6 +718,9 @@ static int child_count_vis(const Terrain *t, const TerrainView *v, const Terrain
+     return c;
+ }
+ 
++/* Splits a leaf: allocates its four children in the pool, evaluates them, remembers the split for the
++ * next frame's hysteresis, and queues every visible child that is still above the threshold (level 0
++ * blocks cannot be split any further). */
+ static void do_split(Terrain *t, const TerrainView *v, int id, float thr)
+ {
+     TerrainNode *nd = &t->pool[id], *c;
+@@ -620,7 +743,12 @@ static void do_split(Terrain *t, const TerrainView *v, int id, float thr)
+ /* triangles                                                           */
+ 
+ /* The colour depends only on the ground position (full-resolution height, slope and a smooth
+- * noise), never on the LOD level, so a block that splits or merges keeps its colour. */
++ * noise), never on the LOD level, so a block that splits or merges keeps its colour.
++ * Recipe (all colours are sand and brown, as the project asks, no green): start from sand; blend
++ * towards a grey-brown rock with height (from 150 m, fully at 700 m); towards a paler rock above 1500 m
++ * (fully at 2400 m); and darker where the ground is steep (normal.y under 0.88). Finally two layers of
++ * smooth noise (90 m and 20 m wavelength, +-15 and +-5 levels) break up flat areas. The blends are in
++ * integer percent, so the result is the same on every machine. */
+ static void tri_colour(const Terrain *t, U8 *col, float cx, float cz)
+ {
+     int cc[3], k, val, base;
+@@ -661,6 +789,8 @@ static void tri_colour(const Terrain *t, U8 *col, float cx, float cz)
+     col[3] = 255;
+ }
+ 
++/* Appends one triangle: three positions, the flat face normal (flat shading: the same normal on all
++ * three vertices), and the colour looked up at the triangle's centre, repeated for the three vertices. */
+ static void emit_tri(Terrain *t, Vec3 a, Vec3 b, Vec3 c)
+ {
+     int i = t->ntri;
+@@ -676,6 +806,13 @@ static void emit_tri(Terrain *t, Vec3 a, Vec3 b, Vec3 c)
+     t->ntri++;
+ }
+ 
++/* Builds the 32 triangles of a leaf block (4 x 4 cells of 2^level samples each).
++ * Crack prevention: if a neighbour on one side is coarser, its edge has only half as many vertices as
++ * this block's edge. Each ODD vertex on that side is moved to the average of its two even neighbours
++ * (the position the coarse edge passes through), so both blocks use exactly the same line along the
++ * shared edge and no gap or T-junction shows (the "vertex snapping" of the project brief; no skirts).
++ * The diagonal of each cell alternates in a checkerboard (parity of the cell index at this level) so
++ * the surface has no preferred direction; height_at() uses the same rule. */
+ static void emit_leaf(Terrain *t, const TerrainNode *nd)
+ {
+     float hv[TERRAIN_BLOCK + 1][TERRAIN_BLOCK + 1];     /* [j][i] */
+@@ -715,6 +852,18 @@ static void emit_leaf(Terrain *t, const TerrainNode *nd)
+     }
+ }
+ 
++/* The per-frame LOD: decides which blocks to draw and builds their triangles (no OpenGL). Steps:
++ *  1. Swap the split-memory tables and start from the single root block (the whole map).
++ *  2. Greedy refinement: pop the block with the biggest pixel error from the heap; if it is below the
++ *     threshold 'thr' stop; otherwise split it together with the neighbours that must follow
++ *     (collect) if the triangle count stays within the emergency limit. When the best split does not
++ *     fit, stop altogether: skipping to a cheaper, worse one made the choice flip from frame to frame.
++ *  3. Walk the tree and emit the triangles of the visible leaves.
++ *  4. Controller: thr = pixel limit of the detail level x lod_scale. If the count is far above the
++ *     target lod_scale grows (coarser), if far below it shrinks (finer), by small steps; inside a dead
++ *     band it stays put, so a steady view always selects the same blocks (no flicker, even paused).
++ * The hard cap TERRAIN_MAX_TRIS is only a safety net; the soft targets 2000 / 3000 / 4000 / 5000 are
++ * what the controller aims at (a tight cap made blocks near the limit blink, which patch 30 fixed). */
+ int terrain_select(Terrain *t, const TerrainView *v)
+ {
+     TerrainNode *r;
+@@ -785,6 +934,8 @@ int terrain_select(Terrain *t, const TerrainView *v)
+ }
+ 
+ #ifndef TERRAIN_NO_GL
++/* Selects the blocks and draws all the triangles with three vertex arrays in one call (fast, and
++ * the fixed-function pipeline lights and fogs them). Returns the number of triangles. */
+ int terrain_draw(Terrain *t, const TerrainView *v)
+ {
+     int n = terrain_select(t, v);
+diff --git a/src/vmath.c b/src/vmath.c
+index d6d8b5f..d05ff97 100644
+--- a/src/vmath.c
++++ b/src/vmath.c
+@@ -1,3 +1,10 @@
++/* vmath.c - the small math layer: float wrappers around libm and a few Vec3 operations.
++ *
++ * Why wrappers: C89 libm only has the double versions (sin, cos...). Every call in the game goes
++ * through m_*() so the cast to and from double lives in ONE place; a port to a libc with different
++ * math (or with float versions such as sinf) only has to edit this file. The Vec3 functions are plain
++ * functions returning structs (no operators in C), which keeps the physics code readable
++ * (v3_add(v3_scale(a, s), b)) at the cost of a few extra copies the compiler can usually remove. */
+ #include <math.h>
+ #include "vmath.h"
+ 
+@@ -7,6 +14,8 @@ float m_tan(float x)  { return (float)tan((double)x); }
+ float m_sqrt(float x) { return (float)sqrt((double)x); }
+ float m_fabs(float x) { return x < 0.0f ? -x : x; }
+ float m_atan2(float y, float x) { return (float)atan2((double)y, (double)x); }
++/* asin with the argument clamped to -1..1: rounding can push a dot product of two unit vectors
++ * slightly outside that range, and asin() would then return NaN. */
+ float m_asin(float x)
+ {
+     if (x > 1.0f) x = 1.0f;
+@@ -16,22 +25,28 @@ float m_asin(float x)
+ float m_exp(float x)  { return (float)exp((double)x); }
+ float m_pow(float x, float y) { return (float)pow((double)x, (double)y); }
+ 
++/* x limited to the range lo..hi (lo must not be greater than hi). */
+ float m_clampf(float x, float lo, float hi)
+ {
+     return x < lo ? lo : (x > hi ? hi : x);
+ }
+ 
++/* Linear interpolation: a at t = 0, b at t = 1 (t is not clamped). */
+ float m_lerpf(float a, float b, float t)
+ {
+     return a + (b - a) * t;
+ }
+ 
++/* "Smoothstep": 0 below e0, 1 above e1, and an S-shaped curve (3t^2 - 2t^3) in between, with zero
++ * slope at both ends. Used all over the flight model to fade an effect in or out over a speed or
++ * angle range without a sudden jump (a jump in a force would show up as a jolt). e0 < e1 required. */
+ float m_smooth(float e0, float e1, float x)
+ {
+     float t = m_clampf((x - e0) / (e1 - e0), 0.0f, 1.0f);
+     return t * t * (3.0f - 2.0f * t);
+ }
+ 
++/* Builds a vector (C89 has no compound literals, so this is the constructor). */
+ Vec3 v3(float x, float y, float z)
+ {
+     Vec3 r;
+@@ -44,6 +59,8 @@ Vec3 v3_sub(Vec3 a, Vec3 b)   { return v3(a.x - b.x, a.y - b.y, a.z - b.z); }
+ Vec3 v3_scale(Vec3 a, float s){ return v3(a.x * s, a.y * s, a.z * s); }
+ float v3_dot(Vec3 a, Vec3 b)  { return a.x * b.x + a.y * b.y + a.z * b.z; }
+ 
++/* Cross product a x b (right-handed: x cross y = z). The orientation bases of aircraft, objects and the
++ * camera are all built with it, e.g. right = fwd x up. */
+ Vec3 v3_cross(Vec3 a, Vec3 b)
+ {
+     return v3(a.y * b.z - a.z * b.y,
+@@ -51,11 +68,14 @@ Vec3 v3_cross(Vec3 a, Vec3 b)
+               a.x * b.y - a.y * b.x);
+ }
+ 
++/* Length of the vector. */
+ float v3_len(Vec3 a)
+ {
+     return m_sqrt(v3_dot(a, a));
+ }
+ 
++/* Unit vector in the direction of a. A (nearly) zero vector has no direction: instead of dividing by
++ * zero and spreading NaNs through the simulation, +Y is returned as a harmless default. */
+ Vec3 v3_norm(Vec3 a)
+ {
+     float l = v3_len(a);
+diff --git a/src/weapons.c b/src/weapons.c
+index a2f12a2..13b4681 100644
+--- a/src/weapons.c
++++ b/src/weapons.c
+@@ -1,3 +1,9 @@
++/* weapons.c - turns the pilot's trigger into particles.
++ *
++ * The aircraft's guns and rocket stations are data (positions in AircraftDef); this file reads
++ * them and launches projectiles into the particle system, which does the rest (flight, hits,
++ * damage). Keeping it separate from flight.c means the flight model knows nothing about weapons
++ * except the round count (which changes the mass). */
+ #include "weapons.h"
+ #include "world.h"
+ 
+@@ -17,6 +23,8 @@ void weapons_init(Weapons *w)
+     w->rockets_fired = 0;
+ }
+ 
++/* Cheap deterministic noise in -1..1 (an integer hash of the round number) for the gun
++ * dispersion: no state, no rand(), and the same sequence every run. */
+ static float jitter(int n)                   /* cheap deterministic noise in -1..1 for the dispersion */
+ {
+     unsigned long h = (unsigned long)n * 2654435761UL;
+@@ -25,13 +33,29 @@ static float jitter(int n)                   /* cheap deterministic noise in -1.
+     return (float)((h >> 8) & 0xFFFFUL) * (2.0f / 65535.0f) - 1.0f;
+ }
+ 
++/* One fixed step of the weapons.
++ *
++ * GUNS: the rate is rounds/second, but a step lasts only 1/60 s, so less than one round is "owed"
++ * per step (43 rounds/s / 60 = 0.72). gun_acc collects the fractions; every time it reaches 1 a
++ * round leaves, so the long-term rate is exact at any frame rate. The two guns fire alternately.
++ *   The velocity of a round = the aircraft's velocity + muzzle speed along the (slightly scattered)
++ *   gun direction. Adding the aircraft velocity is what makes rounds fired while diving or
++ *   turning behave correctly.
++ *   Sub-step timing: several rounds may leave inside one step. 'frac' is the moment (0..1) within
++ *   the step at which this round leaves, and the round is advanced for the rest of the step, so
++ *   a burst is evenly spaced along the line of fire and not bunched at the muzzle.
++ *   Each round takes one of the aircraft's real rounds (a->rounds), which flight.c counts in the
++ *   aircraft's mass: firing makes it lighter. When the rounds are gone, the guns go silent.
++ * ROCKETS: one every ROCKET_GAP seconds while the key is held, alternating between the two wing
++ *   stations; unlimited for now (they come from the stores system later). A rocket leaves with the
++ *   aircraft's velocity plus a small push forward (ROCKET_EJECT); its own motor does the rest. */
+ void weapons_update(Weapons *w, Aircraft *a, int owner, ParticleSystem *ps, int fire_gun, int fire_rocket, float dt)
+ {
+     const AircraftDef *d = a->def;
+     Vec3 muzzle, dir, vel;
+     int guns = d->ngun > 2 ? 2 : d->ngun;
+ 
+-    if (a->crashed) {
++    if (a->crashed) {                        /* a wreck does not shoot */
+         w->gun_acc = 0.0f;
+         return;
+     }
+diff --git a/src/world.c b/src/world.c
+index 154da54..a4739ca 100644
+--- a/src/world.c
++++ b/src/world.c
+@@ -1,23 +1,38 @@
++/* world.c - the physics' view of the world.
++ *
++ * Flight, particles and weapons never talk to the terrain or the object list directly: they ask
++ * "how high is the ground here?", "is this point inside something solid?", "what does this line
++ * hit first?", "how dense is the air at this altitude?". That keeps every physics module simple and
++ * means a new kind of obstacle only has to be taught to the object list, not to every caller. */
+ #include <stddef.h>
+ #include "world.h"
+ #include "terrain.h"
+ #include "objects.h"
+ #include "atmos.h"
+ 
++/* Air table: density and temperature every 500 m from 0 to 32 km. atmos_get() does real maths
++ * (pow, exp...) and is too slow to call for thousands of particles 60 times a second, so the
++ * values are computed once and looked up with linear interpolation. 32 km is far above anything
++ * that matters; the last entry is simply reused above it. */
+ #define AIR_STEP   500.0f
+ #define AIR_N      65                       /* 0 .. 32 km */
+ 
+-static ObjectList *g_objs = NULL;
++static ObjectList *g_objs = NULL;           /* the objects that can be hit (NULL: terrain only) */
+ static float g_rho[AIR_N], g_temp[AIR_N];
+ static int g_air_ready = 0;
+ 
+ void world_set_objects(ObjectList *list) { g_objs = list; }
+ 
++/* Terrain height from the full-resolution map (not the LOD mesh that is drawn), so physics gives
++ * the same answer whatever the camera is looking at. */
+ float world_ground_height(float x, float z)
+ {
+     return terrain_height(x, z);
+ }
+ 
++/* Surface normal by central differences over +-2 m. The normal of (x,y,z) -> y - h(x,z) is
++ * (-dh/dx, 1, -dh/dz); with differences taken over 2e metres that is (-dx, 2e, -dz) before
++ * normalising. Used to orient vehicles and to bounce effects off the surface. */
+ Vec3 world_ground_normal(float x, float z)
+ {
+     const float e = 2.0f;
+@@ -26,11 +41,23 @@ Vec3 world_ground_normal(float x, float z)
+     return v3_norm(v3(-dx, 2.0f * e, -dz));
+ }
+ 
++/* flight.c calls this for every crash point of the aircraft, so any solid object is automatically
++ * something the aircraft can crash into. */
+ int world_point_solid(Vec3 p)
+ {
+     return g_objs ? objects_point_solid(g_objs, p) : 0;
+ }
+ 
++/* First thing a straight segment a->b hits: the terrain or a solid object, whichever is nearer.
++ *
++ * Projectiles move hundreds of metres per step, so checking only the end point would let them fly
++ * through buildings ("tunnelling"): the whole path of the step is tested instead.
++ *
++ * Terrain: the surface is not an analytic shape, so the segment is walked in steps of about 12 m
++ * (finer than the 100 m terrain cells, so no hill can hide between two samples) until a sample is
++ * below ground; then 10 bisections narrow the crossing to a few millimetres.
++ * Objects: exact segment-versus-box tests, see objects_segment_hit().
++ * 'hit' is always filled in; the return value says whether anything was hit. */
+ int world_segment_hit(Vec3 a, Vec3 b, int ignore, WorldHit *hit)
+ {
+     Vec3 d = v3_sub(b, a), p, n_obj;
+@@ -47,14 +74,16 @@ int world_segment_hit(Vec3 a, Vec3 b, int ignore, WorldHit *hit)
+     n = (int)(len / 12.0f) + 1;
+     t0 = 0.0f;
+     if (a.y < world_ground_height(a.x, a.z)) {
++        /* it already starts below ground: that is a hit at the very start */
+         t = 0.0f;
+         hit->kind = WORLD_HIT_TERRAIN;
+     } else {
+-        t = 2.0f;
++        t = 2.0f;                                    /* 2 = "not found yet" (t is 0..1 when found) */
+         for (i = 1; i <= n; i++) {
+             t1 = (float)i / (float)n;
+             p = v3_add(a, v3_scale(d, t1));
+             if (p.y < world_ground_height(p.x, p.z)) {
++                /* t0 is above ground, t1 is below: halve the interval 10 times (1/1024 of a step) */
+                 for (k = 0; k < 10; k++) {
+                     tm = 0.5f * (t0 + t1);
+                     p = v3_add(a, v3_scale(d, tm));
+@@ -86,17 +115,21 @@ int world_segment_hit(Vec3 a, Vec3 b, int ignore, WorldHit *hit)
+     return hit->kind != WORLD_HIT_NONE;
+ }
+ 
++/* The map is a square centred on the origin: half its side is (samples / 2) * cell size. */
+ float world_extent(void)
+ {
+     return (float)(TERRAIN_N / 2) * TERRAIN_CELL;
+ }
+ 
++/* Strictly inside, so a particle that reaches the edge is removed before it would read outside
++ * the height array. */
+ int world_inside_map(float x, float z)
+ {
+     float e = world_extent();
+     return x > -e && x < e && z > -e && z < e;
+ }
+ 
++/* Rebuilds the air table. Call it after atmos_set() changes the weather of the day. */
+ void world_physics_refresh(void)
+ {
+     int i;
+@@ -109,6 +142,9 @@ void world_physics_refresh(void)
+     g_air_ready = 1;
+ }
+ 
++/* Air density (kg/m^3) and temperature (K) at an altitude, by linear interpolation in the table.
++ * Below sea level and above the table the end values are used (clamped) instead of extrapolating,
++ * which could give a negative density. */
+ void world_air(float alt, float *rho, float *temp_k)
+ {
+     float f;
+@@ -119,12 +155,14 @@ void world_air(float alt, float *rho, float *temp_k)
+     f = alt / AIR_STEP;
+     if (f < 0.0f) f = 0.0f;
+     if (f > (float)(AIR_N - 1) - 0.001f) f = (float)(AIR_N - 1) - 0.001f;
+-    i = (int)f;
+-    f -= (float)i;
++    i = (int)f;                                      /* table entry below */
++    f -= (float)i;                                   /* 0..1 between that entry and the next */
+     *rho = g_rho[i] + (g_rho[i + 1] - g_rho[i]) * f;
+     *temp_k = g_temp[i] + (g_temp[i + 1] - g_temp[i]) * f;
+ }
+ 
++/* No wind yet. Particles already subtract it from their velocity before computing drag, so a
++ * wind model (even a simple constant or altitude-dependent one) only has to change this function. */
+ Vec3 world_wind(Vec3 p)
+ {
+     (void)p;

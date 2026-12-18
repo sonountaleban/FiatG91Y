@@ -1,10 +1,23 @@
+/* plat.c - the platform layer: window, OpenGL context, keyboard, joystick, time.
+ *
+ * This is the only file that talks to SDL's window and input functions; everything else in the game sees
+ * only the small interface in plat.h (a KeyId enum and an Input struct). A port to another system or
+ * another library therefore has one file to rewrite. (Meshes, textures and drawing calls still use
+ * OpenGL through glh.h; this file only creates the context they draw into.) */
 #include "glh.h"
 #include "plat.h"
 
 static SDL_Window *g_win = NULL;
 static SDL_GLContext g_ctx = NULL;
-static SDL_Joystick *g_joy = NULL;
+static SDL_Joystick *g_joy = NULL;       /* the first joystick, if any (NULL = keyboard only) */
 
+/* Starts SDL and opens a window with an OpenGL context. Returns 1 on success.
+ * Depth buffer: the window is first requested with a 24-bit depth buffer and 8-bit stencil; if the
+ * system cannot provide that (software GL drivers often cannot), it falls back to 24/0 and then 16/0,
+ * instead of failing. A depth buffer with less precision still works, just with more z-fighting.
+ * Fullscreen uses SDL_WINDOW_FULLSCREEN (a real video mode switch to w x h, not "desktop" fullscreen),
+ * so a low resolution really renders at that size, which matters for software rendering speed. The
+ * first joystick found is opened. */
 int plat_init(const char *title, int w, int h, int fullscreen)
 {
     /* depth/stencil fallbacks: ask for the best, accept less */
@@ -54,6 +67,7 @@ int plat_init(const char *title, int w, int h, int fullscreen)
     return 1;
 }
 
+/* Closes the joystick, context and window and quits SDL. Safe to call more than once. */
 void plat_shutdown(void)
 {
     if (g_joy) SDL_JoystickClose(g_joy);
@@ -65,6 +79,8 @@ void plat_shutdown(void)
     SDL_Quit();
 }
 
+/* Maps an SDL scancode (the PHYSICAL key position, independent of the keyboard layout, so WASD stay
+ * in place on an AZERTY keyboard) to the game's KeyId. -1 = a key the game does not use. */
 static int key_from_scancode(int sc)
 {
     switch (sc) {
@@ -113,6 +129,12 @@ static int key_from_scancode(int sc)
     }
 }
 
+/* Collects all pending events and updates 'in'. Two kinds of key state are kept:
+ *   down[k]    - the key is held right now (continuous controls: throttle, brake, firing);
+ *   pressed[k] - the key went down since the previous call (one-shot actions: gear, flaps, camera).
+ *                It is cleared at the start of every call and ignores the keyboard auto-repeat.
+ * The same pair exists for joystick buttons. Joystick axes are scaled to -1..1; axes the stick does
+ * not have read 0. 'resized' tells the caller to re-read the window size. */
 void plat_poll(Input *in)
 {
     SDL_Event e;
@@ -170,17 +192,22 @@ void plat_poll(Input *in)
     }
 }
 
+/* Reports an unrecoverable error: log line plus a message box (a console window is not always visible,
+ * e.g. when started from an icon). The caller cleans up and exits afterwards. */
 void plat_fatal(const char *message)
 {
     SDL_Log("FATAL: %s", message);
     SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "JetSim - fatal error", message, g_win);
 }
 
+/* Shows the finished frame (double-buffer swap). */
 void plat_swap(void)
 {
     SDL_GL_SwapWindow(g_win);
 }
 
+/* Asks the driver to wait for the monitor refresh. Not every driver honours it (AROS may not), so the
+ * real state is read back and returned; main.c has its own frame cap that does not depend on it. */
 int plat_set_vsync(int on)
 {
     if (SDL_GL_SetSwapInterval(on ? 1 : 0) != 0)
@@ -188,11 +215,13 @@ int plat_set_vsync(int on)
     return SDL_GL_GetSwapInterval() != 0;
 }
 
+/* Current window size in pixels (the user can resize it); the viewport and the projection follow it. */
 void plat_size(int *w, int *h)
 {
     SDL_GetWindowSize(g_win, w, h);
 }
 
+/* Reports the buffers the window really got (for the F1 report and the debug log). */
 void plat_gl_bits(int *depth, int *stencil, int *dbuf)
 {
     *depth = 0; *stencil = 0; *dbuf = 0;
@@ -201,11 +230,13 @@ void plat_gl_bits(int *depth, int *stencil, int *dbuf)
     SDL_GL_GetAttribute(SDL_GL_DOUBLEBUFFER, dbuf);
 }
 
+/* Milliseconds since SDL started (the game's clock for the fixed-step simulation). */
 unsigned long plat_ticks(void)
 {
     return (unsigned long)SDL_GetTicks();
 }
 
+/* Sleeps for the frame cap, so the game does not use a whole CPU core for nothing. */
 void plat_delay(unsigned long ms)
 {
     SDL_Delay((Uint32)ms);

@@ -1,6 +1,15 @@
+/* mesh.c - the game's one model format in memory: flat-shaded triangles.
+ *
+ * Every triangle stores its own three vertices (position, normal, UV, colour) instead of sharing
+ * vertices through an index list. That costs memory but gives exact flat shading (each face has one
+ * normal) and per-face colours, which is how the camouflage and the low-poly look are made. It also
+ * makes drawing a single glDrawArrays call over four arrays, which is cheap on software renderers.
+ * Meshes are built by the OBJ loader (objload.c), the runway builder (models.c) and, for the terrain,
+ * by terrain.c with the same layout. */
 #include "glh.h"
 #include "mesh.h"
 
+/* An empty mesh, no memory yet. */
 void mesh_init(Mesh *m)
 {
     m->ntri = 0;
@@ -11,6 +20,7 @@ void mesh_init(Mesh *m)
     m->col = NULL;
 }
 
+/* Releases the arrays and leaves an empty (reusable) mesh. */
 void mesh_free(Mesh *m)
 {
     SDL_free(m->pos);
@@ -20,6 +30,7 @@ void mesh_free(Mesh *m)
     mesh_init(m);
 }
 
+/* Doubles the capacity (64 triangles to start) of all four arrays. Returns 0 if memory ran out. */
 static int mesh_grow(Mesh *m)
 {
     int ncap = m->cap ? m->cap * 2 : 64;
@@ -42,11 +53,17 @@ static int mesh_grow(Mesh *m)
     return 1;
 }
 
+/* Adds a triangle with one flat colour and no texture coordinates. */
 void mesh_tri(Mesh *m, Vec3 a, Vec3 b, Vec3 c, const unsigned char rgb[3])
 {
     mesh_tri_uv(m, a, b, c, NULL, rgb);
 }
 
+/* The basic builder everything else uses. The face normal is computed from the winding: the cross
+ * product of two edges points out of the face when the vertices are counter-clockwise seen from
+ * outside, which is why the models must follow that rule (OpenGL also culls back faces by it). The
+ * same normal and colour are stored for all three vertices; alpha is always opaque. UVs are stored
+ * for later texturing but are not used yet. If memory runs out the triangle is silently dropped. */
 void mesh_tri_uv(Mesh *m, Vec3 a, Vec3 b, Vec3 c, const float *uv, const unsigned char rgb[3])
 {
     Vec3 n;
@@ -81,12 +98,16 @@ void mesh_tri_uv(Mesh *m, Vec3 a, Vec3 b, Vec3 c, const float *uv, const unsigne
     m->ntri++;
 }
 
+/* A quad as two triangles sharing the diagonal a-c. */
 void mesh_quad(Mesh *m, Vec3 a, Vec3 b, Vec3 c, Vec3 d, const unsigned char rgb[3])
 {
     mesh_tri(m, a, b, c, rgb);
     mesh_tri(m, a, c, d, rgb);
 }
 
+/* A six-sided solid from 8 corners (bottom 0..3 then the matching top 4..7, see mesh.h). The comment
+ * on each face names its side in the model's axes (+Y up, nose -Z). The corner order inside every
+ * mesh_quad call is the counter-clockwise order seen from outside. */
 void mesh_hexa(Mesh *m, const Vec3 v[8], const unsigned char rgb[3])
 {
     mesh_quad(m, v[4], v[7], v[6], v[5], rgb);  /* top    (+y) */
@@ -97,6 +118,7 @@ void mesh_hexa(Mesh *m, const Vec3 v[8], const unsigned char rgb[3])
     mesh_quad(m, v[0], v[3], v[7], v[4], rgb);  /* left   (-x) */
 }
 
+/* Same solid with separate colours for the top, the four sides and the bottom. */
 void mesh_hexa3(Mesh *m, const Vec3 v[8], const unsigned char top[3],
                 const unsigned char side[3], const unsigned char bottom[3])
 {
@@ -108,6 +130,7 @@ void mesh_hexa3(Mesh *m, const Vec3 v[8], const unsigned char top[3],
     mesh_quad(m, v[0], v[3], v[7], v[4], side);
 }
 
+/* An axis-aligned box from its centre and half sizes (the 8 corners, then mesh_hexa). */
 void mesh_box(Mesh *m, Vec3 c, Vec3 h, const unsigned char rgb[3])
 {
     Vec3 v[8];
@@ -122,6 +145,8 @@ void mesh_box(Mesh *m, Vec3 c, Vec3 h, const unsigned char rgb[3])
     mesh_hexa(m, v, rgb);
 }
 
+/* Draws the mesh with vertex arrays: one glDrawArrays call for all triangles. The caller sets the
+ * transform, lighting and fog state. Client states are enabled only for the duration of the call. */
 void mesh_draw(const Mesh *m)
 {
     if (m->ntri <= 0)

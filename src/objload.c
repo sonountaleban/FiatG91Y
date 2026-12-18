@@ -1,3 +1,15 @@
+/* objload.c - reads Wavefront OBJ models (and their MTL colours) into a Mesh.
+ *
+ * OBJ is a plain-text format every modelling tool (Blender) can export, which is why it is the game's
+ * model format: aircraft, vehicles and buildings are data files, not code. The loader reads the file
+ * line by line and handles only what the game needs:
+ *   v x y z               vertex positions (collected in a table),
+ *   vt u v                texture coordinates (kept for later, not used yet),
+ *   f a b c ...           faces (indices into the tables; 1-based, or negative = counted from the end),
+ *   mtllib / usemtl       material file and the current material,
+ * and, in the MTL file, "newmtl" and "Kd r g b" (the diffuse colour). Everything else (normals, smoothing
+ * groups, textures, ...) is skipped. Faces get the colour of the material in force when they appear;
+ * polygons are cut into triangles as a fan. Normals are recomputed per face by mesh_tri_uv. */
 #include <stdlib.h>
 #include <string.h>
 #include "glh.h"
@@ -5,14 +17,16 @@
 #include "objload.h"
 
 #define MAX_MATS     128
-#define MAX_FACE_V   64
+#define MAX_FACE_V   64          /* most corners of one face that are read */
 #define NAME_LEN     64
 
+/* A material is just a name and an 8-bit RGB colour. */
 typedef struct Material {
     char name[NAME_LEN];
     unsigned char rgb[3];
 } Material;
 
+/* Scratch tables for one load: all vertices and UVs of the file, and its materials. */
 typedef struct ObjData {
     Vec3  *v;   int nv, capv;
     float *vt;  int nvt, capvt;     /* 2 floats each */
@@ -25,6 +39,7 @@ static const unsigned char DEFAULT_RGB[3] = { 190, 190, 190 };
 /* ------------------------------------------------------------------ */
 /* small parsing helpers                                               */
 
+/* Steps over spaces and tabs. */
 static const char *skip_ws(const char *p)
 {
     while (*p == ' ' || *p == '\t')
@@ -32,6 +47,8 @@ static const char *skip_ws(const char *p)
     return p;
 }
 
+/* Reads one number (strtod accepts "1", "-0.5", "1e-3"...). Returns the position after it, or NULL
+ * if there is no number. */
 static const char *parse_float(const char *p, float *out)
 {
     char *end;
@@ -59,6 +76,8 @@ static void rest_of_line(const char *p, char *dst, int n)
     dst[len] = '\0';
 }
 
+/* True if the line starts with the word 'key' followed by a space or tab (so "v" does not match
+ * "vt", and "Kd" does not match "Kds"). */
 static int keyword(const char *line, const char *key)
 {
     size_t n = strlen(key);
@@ -68,6 +87,10 @@ static int keyword(const char *line, const char *key)
 /* ------------------------------------------------------------------ */
 /* MTL                                                                 */
 
+/* Reads the material library named by "mtllib". It is looked up in the same folder as the OBJ file
+ * (the folder part of the OBJ name is put in front). Only the diffuse colour Kd (floats 0..1) is used,
+ * converted to 8 bits. A missing file is not fatal: faces then get a default grey and a message
+ * says so. */
 static void load_mtl(ObjData *d, const char *objname, const char *mtlname)
 {
     char path[256], dir[256], *buf, *line, *next;
@@ -113,6 +136,7 @@ static void load_mtl(ObjData *d, const char *objname, const char *mtlname)
     assets_free(buf);
 }
 
+/* Index of a material by name, or -1 (the face then gets the default grey). */
 static int find_mat(const ObjData *d, const char *name)
 {
     int i;
@@ -125,7 +149,11 @@ static int find_mat(const ObjData *d, const char *name)
 /* ------------------------------------------------------------------ */
 /* faces                                                               */
 
-/* parses one "v", "v/vt", "v//vn" or "v/vt/vn" token; returns end or NULL */
+/* Parses one face corner: "v", "v/vt", "v//vn" or "v/vt/vn". A positive index counts from 1, a negative
+ * one from the end of the table so far (-1 = the last vertex defined). The normal index is skipped
+ * because the normals are recomputed. Returns the position after the token, or NULL if the token is
+ * malformed or the vertex index is out of range (then the whole face is dropped). *ti = -1 if the corner
+ * has no texture coordinate. */
 static const char *parse_face_vertex(const char *p, int nv, int nvt, int *vi, int *ti)
 {
     char *end;
@@ -160,6 +188,9 @@ static const char *parse_face_vertex(const char *p, int nv, int nvt, int *vi, in
     return p;
 }
 
+/* Reads a face line and adds its triangles. Corners 0, i, i+1 for i = 1.. make a fan, which is correct
+ * for convex polygons (quads, the usual case). Vertices are scaled here (the 'scale' argument of
+ * obj_load). Also grows the bounding box in 'info'. */
 static void add_face(ObjData *d, Mesh *out, const char *p, const unsigned char *rgb,
                      float scale, ObjInfo *info)
 {
@@ -203,6 +234,7 @@ static void add_face(ObjData *d, Mesh *out, const char *p, const unsigned char *
 
 /* ------------------------------------------------------------------ */
 
+/* Append to the vertex / UV tables (doubling, starting at 1024). Return 0 if memory ran out. */
 static int push_vertex(ObjData *d, Vec3 p)
 {
     if (d->nv >= d->capv) {
@@ -216,6 +248,8 @@ static int push_vertex(ObjData *d, Vec3 p)
     return 1;
 }
 
+/* Appends one texture coordinate to the growing list (capacity doubles, starting at 1024). Returns
+ * 1 on success, 0 if memory ran out. UVs are kept for later texturing even though meshes are flat coloured. */
 static int push_uv(ObjData *d, float u, float v)
 {
     if (d->nvt >= d->capvt) {
@@ -231,6 +265,11 @@ static int push_uv(ObjData *d, float u, float v)
     return 1;
 }
 
+/* Loads 'name' (relative to the data folder) and APPENDS its triangles to 'out', so several files can
+ * be merged into one mesh. 'scale' multiplies every coordinate (1.0 = the file is in metres). The
+ * file is read whole and cut into lines in place (each newline is overwritten by a NUL), which
+ * needs no extra memory. Returns 1 on success, 0 if the file is missing or contains no faces
+ * (both are reported with SDL_Log). 'info' (optional) receives the bounding box and counts. */
 int obj_load(const char *name, float scale, Mesh *out, ObjInfo *info)
 {
     ObjData d;

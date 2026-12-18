@@ -1,3 +1,10 @@
+/* font.c - on-screen text for the HUD, with no font files and no libraries.
+ *
+ * The font is a classic 5x7 pixel font stored as numbers (below). At start-up it is drawn into a small
+ * 64 x 64 texture (an 8 x 8 grid of 8 x 8 texel cells, white with an alpha channel that is 255 where
+ * the glyph has a pixel). Text is then drawn as textured quads, one per character, with NEAREST
+ * filtering so the pixels stay sharp. This also served as the first test of texturing and alpha
+ * blending on the target OpenGL (AROS). */
 #include <string.h>
 #include "glh.h"
 #include "font.h"
@@ -6,7 +13,9 @@
 #define FONT_COUNT 59          /* ' ' .. 'Z' */
 #define TEX_SIZE   64          /* 8x8 cells of 8x8 texels */
 
-/* 5 columns per glyph, bit 0 = top row. */
+/* The glyphs for ASCII 32 (space) to 90 ('Z'): digits, capital letters and punctuation. 5 columns per
+ * glyph, one byte per column, bit 0 = top row (so 0x7F is a full-height vertical bar). There are no
+ * lower-case letters: text_pass() maps them to capitals. */
 static const unsigned char font5x7[FONT_COUNT][5] = {
     {0x00,0x00,0x00,0x00,0x00}, {0x00,0x00,0x5F,0x00,0x00}, {0x00,0x07,0x00,0x07,0x00},
     {0x14,0x7F,0x14,0x7F,0x14}, {0x24,0x2A,0x7F,0x2A,0x12}, {0x23,0x13,0x08,0x64,0x62},
@@ -30,8 +39,10 @@ static const unsigned char font5x7[FONT_COUNT][5] = {
     {0x07,0x08,0x70,0x08,0x07}, {0x61,0x51,0x49,0x45,0x43}
 };
 
-static GLuint g_tex = 0;
+static GLuint g_tex = 0;           /* the font texture (0 = not created) */
 
+/* Builds the texture from the glyph table and uploads it. Needs a current GL context. Glyph number g
+ * sits in cell (g % 8, g / 8); each glyph uses the left 5 x 7 texels of its 8 x 8 cell. */
 void font_init(void)
 {
     unsigned char tex[TEX_SIZE * TEX_SIZE * 4];
@@ -64,6 +75,7 @@ void font_init(void)
                  GL_RGBA, GL_UNSIGNED_BYTE, tex);
 }
 
+/* Deletes the texture. */
 void font_shutdown(void)
 {
     if (g_tex)
@@ -71,6 +83,10 @@ void font_shutdown(void)
     g_tex = 0;
 }
 
+/* Switches to a 2D overlay: orthographic projection in pixels with the origin at the TOP-left corner
+ * (y grows downwards, like a text screen), and the state text needs: no depth test, lighting, fog or
+ * culling, alpha blending, the font texture. The 3D projection and modelview matrices are saved and
+ * font_end() puts them back. */
 void font_begin(int w, int h)
 {
     glMatrixMode(GL_PROJECTION);
@@ -92,6 +108,8 @@ void font_begin(int w, int h)
     glBindTexture(GL_TEXTURE_2D, g_tex);
 }
 
+/* Ends the overlay: restores the matrices and switches texturing and blending off (the caller sets
+ * the other states it needs for the 3D scene). */
 void font_end(void)
 {
     glDisable(GL_TEXTURE_2D);
@@ -102,6 +120,9 @@ void font_end(void)
     glPopMatrix();
 }
 
+/* Draws a string once in the current colour. Each character cell is 6 x 8 units (5 px glyph + 1 px gap,
+ * 7 px glyph rows + 1 px gap) times 'scale'; the quad takes 6 x 8 texels of the glyph's cell. Lower case
+ * is shown as capitals, '_' as '-', and anything outside the table as '?'. */
 static void text_pass(float x, float y, float scale, const char *s)
 {
     float cx = x;
@@ -128,6 +149,9 @@ static void text_pass(float x, float y, float scale, const char *s)
     glEnd();
 }
 
+/* Draws text at pixel position x, y (top-left of the first character) in colour r, g, b (0..1).
+ * A dark copy offset by one 'scale' unit down and right is drawn first as a drop shadow, so the text
+ * stays readable on both the bright sky and the sand-coloured ground. */
 void font_text(float x, float y, float scale,
                float r, float g, float b, const char *s)
 {

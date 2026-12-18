@@ -1,11 +1,19 @@
+/* effects.c - particle effects that belong to the player's aircraft itself.
+ *
+ * (Effects of the world - burning wrecks, explosions, impacts - are made by objects.c and
+ * particles.c.) Each effect here is a rule that watches the aircraft's state and spawns
+ * particles at a rate that depends on it; the particle system then does the physics. */
 #include "effects.h"
 #include "world.h"
 
+/* The paved runway: no dust there. The runway model is 44 m wide and 2100 m long, centred on the
+ * origin; the limits here (52 m x 2120 m) leave a small margin for the edges. */
 static int on_paved(Vec3 p)             /* the runway and its apron */
 {
     return m_fabs(p.x) < 26.0f && m_fabs(p.z) < 1060.0f;
 }
 
+/* Clears the state: no crash in progress, no dust owed. Called at every restart. */
 void effects_init(Effects *e)
 {
     e->was_crashed = 0;
@@ -15,6 +23,17 @@ void effects_init(Effects *e)
     e->blast_acc = 0.0f;
 }
 
+/* One fixed step. Three effects:
+ *  1. CRASH: the moment 'crashed' turns on, a big explosion at the aircraft's position, then 40 s of
+ *     smoke (and flames for the first 15 s) rising from the wreck's position. The position is stored
+ *     because the aircraft stops being simulated once it has crashed. R (restart) clears it.
+ *  2. WHEEL DUST: while rolling fast on bare ground, the main wheels throw dust back. The rate
+ *     grows with speed (capped), and the puffs get bigger and are blown backwards by an amount
+ *     proportional to speed.
+ *  3. JET BLAST: flying low (under 20 m) with the engines above 50 % thrust, the exhaust stirs up
+ *     dust on the ground behind the aircraft; the effect fades out with height.
+ * Rates are "per second" and accumulated in a float so that the fraction left over from one step is
+ * not lost (same trick as the gun). */
 void effects_update(Effects *e, const Aircraft *a, ParticleSystem *ps, float dt)
 {
     const AircraftDef *d = a->def;
